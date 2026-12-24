@@ -256,7 +256,7 @@ export function workoutStats(sessions, opts = {}) {
 export function personalRecords(store) {
   const recs = [];
   for (const r of store.routines) {
-    for (const ex of r.exercises) {
+    for (const ex of r.exercises.flatMap(variantsOf)) {
       const h = store.history(ex.id);
       if (!h.length) continue;
       let best = 0, bestDate = null, bestTop = 0;
@@ -388,6 +388,106 @@ export function progressionPlan(ex, history) {
   return { ...base, kind: "reps", to: from, bodyweight };
 }
 
+// MARK: - Varianten & automatischer Wechsel
+//
+// Eine Übung im Workout kann Varianten haben (ex.alts), z. B. Brustpresse mit
+// Schrägbankdrücken. Jede Variante ist eine vollwertige Übung mit eigenem
+// Verlauf, Gewicht und eigener Wdh-Spanne. ex.rotateEvery = N wechselt nach N
+// Einheiten automatisch zur nächsten; 0/fehlend = kein Wechsel, es gilt die
+// Hauptübung. Wer dran ist, wird immer aus dem Verlauf abgeleitet – Löschen,
+// Rückgängig und Tauschen im Training stimmen dadurch von selbst.
+
+export const DEFAULT_ROTATE = 4;
+
+/// Hauptübung + Varianten.
+export function variantsOf(slot) {
+  return [slot, ...(slot.alts ?? [])];
+}
+
+/// Wer ist dran? { active, next, position, every } – position = die wievielte
+/// Einheit mit der aktiven Variante als Nächstes kommt (1 = frisch gewechselt).
+export function rotationState(slot, sessions) {
+  const all = variantsOf(slot);
+  const every = slot.rotateEvery > 0 ? slot.rotateEvery : 0;
+  if (!every || all.length < 2) return { active: slot, next: null, position: 0, every: 0 };
+  let idx = 0, streak = 0;
+  for (const s of sessions.slice().sort((a, b) => new Date(b.date) - new Date(a.date))) {
+    const i = all.findIndex((v) => s.exercises.some((e) => e.exerciseId === v.id && workingSets(e.sets).length));
+    if (i < 0) continue;            // andere Workouts bzw. übersprungen
+    if (streak && i !== idx) break;
+    idx = i; streak++;
+  }
+  if (streak >= every) { idx = (idx + 1) % all.length; streak = 0; }
+  return { active: all[idx], next: all[(idx + 1) % all.length], position: streak + 1, every };
+}
+
+/// Neue Variante passend zur Hauptübung: gleiche Satzzahl und Wdh-Spanne, aber
+/// ohne Gewicht – das ist je Übung anders und wird beim ersten Mal eingetragen.
+export function makeVariant(slot, name) {
+  const work = slot.targets.filter((t) => !t.isWarmup);
+  const loaded = work.some((t) => t.weight > 0);
+  const range = loaded ? repRange(slot) : { min: 8, max: 12 };
+  const v = exercise(name, Array.from({ length: Math.max(1, work.length) }, () => setTarget(range.min, 0)),
+    slot.increment > 0 ? slot.increment : 2.5);
+  v.repRange = range;
+  return v;
+}
+
+/// Hängt eine Variante an. Bei Grundübungen startet mit der ersten Variante der
+/// automatische Wechsel; Isolationsübungen wechseln nur auf Wunsch.
+export function addVariant(slot, variant) {
+  slot.alts = [...(slot.alts ?? []), variant];
+  if (slot.rotateEvery === undefined) slot.rotateEvery = liftClass(slot.name) === "small" ? 0 : DEFAULT_ROTATE;
+}
+
+function rebuildSlot(head, alts, rotateEvery) {
+  delete head.alts; delete head.rotateEvery;
+  for (const a of alts) { delete a.alts; delete a.rotateEvery; }
+  if (alts.length) { head.alts = alts; head.rotateEvery = rotateEvery ?? 0; }
+  return head;
+}
+
+/// Macht eine Variante zur Hauptübung; die bisherige bleibt als Variante.
+export function promoteVariant(routine, slotIndex, variantId) {
+  const slot = routine.exercises[slotIndex], all = variantsOf(slot);
+  const head = all.find((v) => v.id === variantId);
+  if (!head) return;
+  routine.exercises[slotIndex] = rebuildSlot(head, all.filter((v) => v !== head), slot.rotateEvery);
+}
+
+/// Entfernt eine Variante (auch die Hauptübung – dann rückt die nächste nach).
+export function removeVariant(routine, slotIndex, variantId) {
+  const slot = routine.exercises[slotIndex];
+  const rest = variantsOf(slot).filter((v) => v.id !== variantId);
+  if (!rest.length) routine.exercises.splice(slotIndex, 1);
+  else routine.exercises[slotIndex] = rebuildSlot(rest[0], rest.slice(1), slot.rotateEvery);
+}
+
+// Vorschläge je Bewegungsmuster (nur Grundübungen).
+const VARIANT_GROUPS = [
+  [["schulterpresse", "schulterdrück", "overhead", "military"],
+    ["Schulterpresse", "Kurzhantel-Schulterdrücken", "Langhantel-Schulterdrücken", "Arnold Press"]],
+  [["kniebeug", "squat", "beinpresse", "leg press", "hackenschmidt", "ausfallschritt", "lunge"],
+    ["Kniebeugen", "Beinpresse", "Hackenschmidt-Kniebeugen", "Bulgarian Split Squats", "Ausfallschritte"]],
+  [["kreuzheb", "deadlift", "rumän", "rdl", "good morning", "hip thrust"],
+    ["Kreuzheben", "Rumänisches Kreuzheben", "Hip Thrust", "Good Mornings"]],
+  [["latzug", "klimmz", "lat pull", "pull-up", "pullup"],
+    ["Latzug", "Klimmzüge", "Latzug enger Griff", "Latzug neutraler Griff"]],
+  [["rudern", "rowing", "t-bar"],
+    ["Rudern", "Langhantelrudern", "Kurzhantelrudern", "T-Bar-Rudern", "Kabelrudern"]],
+  [["brustpresse", "bankdrück", "brustdrück", "bench", "dips", "liegestütz"],
+    ["Brustpresse", "Bankdrücken", "Schrägbankdrücken", "Kurzhantel-Bankdrücken", "Dips"]],
+];
+
+/// Passende Varianten zum Antippen, ohne schon vorhandene.
+export function variantSuggestions(slot) {
+  if (liftClass(slot.name) === "small") return [];
+  const n = slot.name.toLowerCase();
+  const group = VARIANT_GROUPS.find(([keys]) => keys.some((k) => n.includes(k)));
+  const have = new Set(variantsOf(slot).map((v) => v.name.trim().toLowerCase()));
+  return group ? group[1].filter((x) => !have.has(x.toLowerCase())) : [];
+}
+
 // MARK: - Pausenzeit je Übungsart
 //
 // Grundübungen brauchen mehr Erholung zwischen den Sätzen als Isolations-
@@ -516,7 +616,7 @@ export class Store {
   /// jeder Einheit mitwandert. Liefert true, wenn etwas geändert wurde.
   backfillRepRanges() {
     let changed = false;
-    for (const r of this.routines) for (const ex of r.exercises) {
+    for (const r of this.routines) for (const ex of r.exercises.flatMap(variantsOf)) {
       if (ex.repRange) continue;
       const range = repRangeFromHistory(this.history(ex.id));
       if (!range) continue;
@@ -565,7 +665,7 @@ export class Store {
       date: new Date().toISOString(),
       note: "",
       tags: [],
-      exercises: rt.exercises.map((ex) => this.makeLoggedExercise(ex)),
+      exercises: rt.exercises.map((ex) => this.makeLoggedExercise(this.active(ex))),
     };
   }
 
@@ -582,10 +682,23 @@ export class Store {
       sets: [{ id: uid(), reps: 8, weight: 0, isWarmup: false, completed: false }] };
   }
 
-  /// Alle Übungen aller Workouts (für die Tausch-Auswahl).
+  /// Die Variante, die bei dieser Übung als Nächstes dran ist.
+  active(slot) {
+    return rotationState(slot, this.sessions).active;
+  }
+
+  /// Übungen eines Workouts für Listen: was dran ist plus Varianten mit Verlauf.
+  trackedExercises(rt) {
+    return rt.exercises.flatMap((slot) => {
+      const active = this.active(slot);
+      return variantsOf(slot).filter((v) => v === active || this.lastSession(v.id));
+    });
+  }
+
+  /// Übung (oder Variante) per ID, über alle Workouts.
   exercise(id) {
     for (const r of this.routines) {
-      const ex = r.exercises.find((e) => e.id === id);
+      const ex = r.exercises.flatMap(variantsOf).find((e) => e.id === id);
       if (ex) return ex;
     }
     return null;

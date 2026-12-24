@@ -9,6 +9,7 @@ import {
   liftClass, repRange, progressionPlan,
   restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
   repRangeFromHistory, freshStart,
+  rotationState, makeVariant, addVariant, promoteVariant, removeVariant, variantSuggestions,
 } from "./model.js";
 
 // In-Memory-Storage als localStorage-Ersatz.
@@ -734,6 +735,59 @@ const DAY = 86400000;
   eq(copy.exercises[0].sets.length, 1, "offene Sätze verwerfen");
   resolveOpenSets(ses, "complete");
   eqs(ses.exercises[0].sets[1].completed, true, "offene Sätze abhaken");
+}
+
+// Varianten + automatischer Wechsel
+{
+  const r = routine("Push", [exercise("Brustpresse", [setTarget(8, 20, true), setTarget(8, 40), setTarget(8, 40)], 2.5)]);
+  const s = freshStore([r]);
+  const a = ex0(s), b = makeVariant(a, "Schrägbankdrücken");
+  addVariant(a, b);
+  eq(a.rotateEvery, 4, "Grundübung wechselt mit der ersten Variante automatisch");
+  eq(b.targets.length, 2, "Variante übernimmt Arbeitssätze ohne Aufwärmsatz");
+  eq(b.targets[0].weight, 0, "fremdes Gewicht wird nicht übernommen");
+  const iso = exercise("Seitheben", [setTarget(10, 10)]);
+  addVariant(iso, makeVariant(iso, "Seitheben am Kabel"));
+  eq(iso.rotateEvery, 0, "Isolationsübung wechselt nicht von selbst");
+
+  a.rotateEvery = 2;
+  const DAY = 86400e3;
+  const seq = [];
+  for (let i = 1; i <= 5; i++) {
+    seq.push(s.makeSession(s.routines[0]).exercises[0].name);
+    logSession(s, s.routines[0], i * DAY, [[8, 40, true], [8, 40, true]]);
+  }
+  eqs(seq.join(), "Brustpresse,Brustpresse,Schrägbankdrücken,Schrägbankdrücken,Brustpresse", "Wechsel alle 2 Einheiten");
+  eq(s.history(a.id).length, 3, "eigener Verlauf je Variante");
+  eq(s.history(b.id).length, 2, "Variante per ID auffindbar, eigener Verlauf");
+  eq(rotationState(a, s.sessions).position, 2, "zweite Einheit der laufenden Runde");
+  s.deleteSession(s.sessions[0].id);
+  eq(rotationState(a, s.sessions).position, 1, "gelöschte Einheit zählt nicht mehr mit");
+  // Übersprungen zählt nicht, von Hand getauscht startet eine neue Runde.
+  const skip = s.makeSession(s.routines[0]);
+  skip.date = new Date(6 * DAY).toISOString(); skip.exercises[0].sets = []; s.saveSession(skip);
+  eqs(s.active(a).name, "Brustpresse", "Überspringen wechselt nicht");
+  logSession(s, s.routines[0], 6.5 * DAY, [[8, 40, true], [8, 40, true]]);
+  const man = s.makeSession(s.routines[0]);
+  man.date = new Date(7 * DAY).toISOString(); man.exercises[0] = s.makeLoggedExercise(b); s.saveSession(man);
+  eqs(s.active(a).name, "Schrägbankdrücken", "Handtausch zählt für den Wechsel");
+  a.rotateEvery = 0;
+  eqs(s.active(a).name, "Brustpresse", "Wechsel aus → Hauptübung");
+
+  // Dauerhaft tauschen, Backup, Entfernen
+  promoteVariant(s.routines[0], 0, b.id);
+  eqs(ex0(s).name, "Schrägbankdrücken", "Variante ist jetzt Hauptübung");
+  eqs(ex0(s).alts.map((x) => x.name).join(), "Brustpresse", "alte Hauptübung bleibt als Variante");
+  const s2 = freshStore([]);
+  eqs(s2.importData(s.exportData()), true, "Backup mit Varianten importierbar");
+  eqs(s2.exercise(a.id)?.name, "Brustpresse", "Varianten überstehen das Backup");
+  removeVariant(s.routines[0], 0, b.id);
+  eqs(ex0(s).name, "Brustpresse", "nach Entfernen der Hauptübung rückt die Variante nach");
+  eqs(ex0(s).alts, undefined, "keine Varianten mehr übrig");
+  removeVariant(s.routines[0], 0, a.id);
+  eq(s.routines[0].exercises.length, 0, "letzte Variante entfernt die ganze Übung");
+  eqs(variantSuggestions(a).includes("Brustpresse"), false, "Vorschläge ohne die Übung selbst");
+  eq(variantSuggestions(iso).length, 0, "keine Vorschläge für Isolationsübungen");
 }
 
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);

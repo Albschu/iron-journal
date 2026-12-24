@@ -5,6 +5,8 @@ import {
   warmupTargets, topWorkingWeight,
   rangeStart, trainingHeatmap, personalRecords,
   workoutStats, WORKOUT_METRICS, repRange,
+  variantsOf, rotationState, makeVariant, addVariant, promoteVariant, removeVariant,
+  variantSuggestions, DEFAULT_ROTATE,
   restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
   fmtWeight, fmtWeightShort, fmtDate, fmtMetric,
 } from "./model.js";
@@ -92,7 +94,7 @@ function statusDetail(st) {
       return `Obergrenze in allen Sätzen geschafft – nächstes Mal automatisch ${fmtWeight(st.suggested)}.`;
     case "fresh":
       return st.reason === "gap"
-        ? "Wiedereinstieg nach über 3 Wochen Pause – weniger Kraft ist normal. Ab hier wird neu verglichen."
+        ? "Diese Übung war über 3 Wochen nicht dran – etwas weniger Kraft ist normal. Ab hier wird neu verglichen."
         : "Neues Gerät bzw. anderes Gewicht – ab hier wird neu verglichen.";
     case "tooHeavy":
       return `Zweimal unter der Wdh-Spanne – nächstes Mal automatisch ${fmtWeight(st.suggested)}.`;
@@ -292,13 +294,13 @@ function renderTraining() {
     <button class="card next-up" data-action="start" data-i="${store.routines.indexOf(next)}">
       <span class="grow"><span class="next-l">Als Nächstes dran</span>
         <h2>${esc(next.name)}</h2>
-        <div class="sub">${esc(next.exercises.map((e) => e.name).filter(Boolean).join(" · "))}</div></span>
+        <div class="sub">${esc(next.exercises.map((e) => store.active(e).name).filter(Boolean).join(" · "))}</div></span>
       <span class="play big">▶</span>
     </button>` : "";
 
   const rows = store.routines.map((r, i) => {
     const last = store.sessions.filter((s) => s.routineId === r.id).map((s) => s.date).sort().pop();
-    const preview = r.exercises.slice(0, 3).map((e) => e.name).filter(Boolean).join(" · ")
+    const preview = r.exercises.slice(0, 3).map((e) => store.active(e).name).filter(Boolean).join(" · ")
       + (r.exercises.length > 3 ? " · …" : "");
     return `<button class="row" data-action="start" data-i="${i}">
       <span class="grow">
@@ -369,7 +371,7 @@ function renderSteigerung() {
 
   const items = [];
   for (const r of store.routines)
-    for (const ex of r.exercises)
+    for (const ex of store.trackedExercises(r))
       items.push({ r, ex, st: store.progressionStatus(ex) });
   items.sort((a, b) =>
     (STATUS_PRIORITY[a.st.kind] - STATUS_PRIORITY[b.st.kind]) || a.ex.name.localeCompare(b.ex.name));
@@ -421,7 +423,7 @@ function saveDashState() {
 // Stabile, abgeflachte Übungsliste mit fester Farbe je Übung.
 function allExercises() {
   const out = [];
-  store.routines.forEach((r) => r.exercises.forEach((ex) =>
+  store.routines.forEach((r) => r.exercises.flatMap(variantsOf).forEach((ex) =>
     out.push({ ex, routineId: r.id, color: SERIES_COLORS[out.length % SERIES_COLORS.length] })));
   return out;
 }
@@ -599,7 +601,7 @@ function renderDashboard() {
       ? `${plural(w.count, "Einheit", "Einheiten")} · ${metric.label} letzte ${fmtMetric(w.last, metric)} · Ø ${fmtMetric(w.avg, metric)}`
       : "Keine Einheit im gewählten Zeitraum";
     html += `<div class="section-title">${esc(r.name)}<span class="st-sub">${esc(sub)}</span></div><div class="card">`;
-    html += r.exercises.map((ex) => {
+    html += store.trackedExercises(r).map((ex) => {
       const last = store.lastSession(ex.id);
       const sub = last
         ? `Top ${fmtWeight(exerciseTopWeight(last.logged))} · ${relDate(last.date)}`
@@ -910,6 +912,7 @@ function openSession(session, opts = {}) {
     },
     cleanup: () => {
       clearInterval(restInterval); clearInterval(statsInterval);
+      toastEl?.remove();   // „Rückgängig“ bezieht sich auf diese offene Einheit
       releaseWakeLock();
       document.removeEventListener("visibilitychange", onVisibility);
     },
@@ -1080,6 +1083,9 @@ function openSession(session, opts = {}) {
       reps: set.reps, weight: set.weight,
       step: rtEx?.increment > 0 ? rtEx.increment : 2.5,
       onSave: (reps, weight, check) => {
+        // Erstes Gewicht einer neuen Übung gleich für die übrigen offenen Sätze übernehmen.
+        if (!set.isWarmup && !set.weight && weight > 0)
+          for (const s of workingSets(ex.sets)) if (!s.completed && !s.weight) s.weight = weight;
         set.reps = reps; set.weight = weight;
         const wasDone = set.completed;
         if (check) set.completed = true;
@@ -1109,12 +1115,55 @@ function openSession(session, opts = {}) {
       ex.skippedSets = ex.sets; ex.sets = []; ex.skipped = true;
       touch(); refresh();
     } else if (act === "swap") {
-      const picked = await pickExercise(session, "Tauschen gegen");
-      if (!picked) return;
-      session.exercises[ei] = picked;
-      touch(); refresh();
-      toast(`${ex.name} → ${picked.name}`, () => { session.exercises[ei] = ex; touch(); refresh(); });
+      await swapExercise(ei);
     }
+  }
+
+  // Tauschen: nur heute, dauerhaft oder ab jetzt im automatischen Wechsel.
+  // Übungen aus anderen Workouts werden immer nur für heute eingetauscht.
+  async function swapExercise(ei) {
+    const ex = session.exercises[ei];
+    const rt = store.routines.find((r) => r.id === session.routineId);
+    const si = rt ? rt.exercises.findIndex((x) => variantsOf(x).some((v) => v.id === ex.exerciseId)) : -1;
+    const slot = si >= 0 ? rt.exercises[si] : null;
+    let picked = await pickExercise(session, "Tauschen gegen", slot);
+    if (!picked) return;
+
+    const isVariant = slot && variantsOf(slot).some((v) => v.id === picked.exerciseId);
+    const rotating = slot && rotationState(slot, store.sessions).every > 0;
+    let before = null;
+    if (slot && (picked.adhoc || (isVariant && !rotating))) {
+      const act = await actionSheet(`${ex.name} → ${picked.name}`, [
+        { label: "Nur heute", act: "today" },
+        ...(rotating ? [] : [{ label: "Dauerhaft ersetzen", act: "forever" }]),
+        { label: rotating ? "🔁 In den automatischen Wechsel aufnehmen"
+          : `🔁 Automatisch abwechseln (alle ${DEFAULT_ROTATE} Einheiten)`, act: "rotate" },
+      ]);
+      if (!act) return;
+      if (act !== "today") {
+        before = structuredClone(rt);
+        let id = picked.exerciseId;
+        if (picked.adhoc) {
+          const v = makeVariant(slot, picked.name);
+          const every = slot.rotateEvery ?? 0;
+          addVariant(slot, v);
+          slot.rotateEvery = every;     // hier entscheidet die Auswahl, nicht der Standard
+          id = v.id;
+          picked = store.makeLoggedExercise(v);
+        }
+        if (act === "forever") promoteVariant(rt, si, id);
+        else if (!rotating) slot.rotateEvery = DEFAULT_ROTATE;
+        store.upsertRoutine(rt);
+      }
+    }
+    session.exercises[ei] = picked;
+    touch(); refresh();
+    toast(`${ex.name} → ${picked.name}`, () => {
+      if (before) store.upsertRoutine(before);
+      const at = session.exercises.indexOf(picked);
+      if (at >= 0) session.exercises[at] = ex;
+      touch(); refresh();
+    });
   }
 
   body.addEventListener("click", async (e) => {
@@ -1249,17 +1298,25 @@ function openNumpad({ title, sub, reps, weight, step, onSave }) {
 // ---------- Übung wählen (Tauschen / Hinzufügen) ----------
 // Alle Übungen aus allen Workouts (ohne die schon in der Einheit) oder eine
 // neue Übung nur für heute. Liefert eine vorbefüllte geloggte Übung oder null.
-function pickExercise(session, title) {
+function pickExercise(session, title, slot = null) {
   return new Promise((resolve) => {
     let result = null;
     const inSession = new Set(session.exercises.map((e) => e.exerciseId));
-    const groups = store.routines.map((r) => {
-      const items = r.exercises.filter((x) => x.name && !inSession.has(x.id));
+    // Beim Tauschen zuerst die eigenen Varianten und passende Vorschläge.
+    const own = slot ? variantsOf(slot) : [];
+    const ownItems = own.filter((x) => x.name && !inSession.has(x.id));
+    const ideas = slot ? variantSuggestions(slot) : [];
+    const slotHtml = (ownItems.length ? `<div class="sheet-group">Varianten</div>` + ownItems.map((x) =>
+        `<button class="sheet-item" data-ex="${x.id}">${esc(x.name)}</button>`).join("") : "") +
+      (ideas.length ? `<div class="sheet-group">Vorschläge</div>` + ideas.map((n) =>
+        `<button class="sheet-item" data-idea="${esc(n)}">${esc(n)}</button>`).join("") : "");
+    const groups = slotHtml + store.routines.map((r) => {
+      const items = r.exercises.flatMap(variantsOf).filter((x) => x.name && !inSession.has(x.id) && !own.includes(x));
       return items.length ? `<div class="sheet-group">${esc(r.name)}</div>` + items.map((x) =>
         `<button class="sheet-item" data-ex="${x.id}">${esc(x.name)}</button>`).join("") : "";
     }).join("");
     const sh = openSheet(`<div class="sheet-title">${esc(title)}</div>
-      <div class="sheet-new"><input type="text" placeholder="Neue Übung (nur heute)" data-new>
+      <div class="sheet-new"><input type="text" placeholder="${slot ? "Andere Übung" : "Neue Übung (nur heute)"}" data-new>
         <button class="btn btn-tint" data-add-new>＋</button></div>
       <div class="sheet-list sheet-scroll">${groups || `<div class="row-hint">Keine weiteren Übungen in deinen Workouts.</div>`}</div>
       <button class="sheet-item sheet-cancel" data-cancel>Abbrechen</button>`,
@@ -1267,6 +1324,8 @@ function pickExercise(session, title) {
     sh.el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-ex]");
       if (b) { result = store.makeLoggedExercise(store.exercise(b.dataset.ex)); sh.close(); return; }
+      const idea = e.target.closest("[data-idea]");
+      if (idea) { result = store.makeAdhocExercise(idea.dataset.idea); sh.close(); return; }
       if (e.target.closest("[data-add-new]")) {
         const name = sh.el.querySelector("[data-new]").value.trim();
         if (!name) { sh.el.querySelector("[data-new]").focus(); return; }
@@ -1391,7 +1450,7 @@ function dayformHtml(session, open = false) {
 // Routine, die eine Übung enthält (Übungen können aus anderen Workouts
 // eingetauscht sein).
 function routineOf(exerciseId) {
-  return store.routines.find((r) => r.exercises.some((x) => x.id === exerciseId)) ?? null;
+  return store.routines.find((r) => r.exercises.flatMap(variantsOf).some((x) => x.id === exerciseId)) ?? null;
 }
 
 // Ansage für eine Übung im Training: Plan fürs heutige Training, plus kurzes
@@ -1400,6 +1459,11 @@ function sessionPlan(session, ei) {
   const rtEx = store.exercise(session.exercises[ei]?.exerciseId);
   if (!rtEx) return "";
   let html = planLine(store.plan(rtEx));
+  const slot = routineOf(rtEx.id).exercises.find((x) => variantsOf(x).includes(rtEx));
+  const rot = rotationState(slot, store.sessions);
+  if (rot.every && rot.active === rtEx) {
+    html += `<br>🔁 ${rot.every > 1 ? `Einheit ${rot.position} von ${rot.every} · danach` : "Nächstes Mal:"} ${esc(rot.next.name)}`;
+  }
   const live = store.progressionStatus(rtEx, session);
   if (live.kind === "readyToIncrease") html += `<br><b class="up">🎉 Alle Sätze oben – nächstes Mal ${fmtWeight(live.suggested)}</b>`;
   return html;
@@ -1588,35 +1652,45 @@ function openRoutinePicker() {
 }
 
 // ---------- Routine bearbeiten ----------
+// Je Übung ist genau eine Variante zum Bearbeiten ausgewählt (sel: Hauptübung →
+// Varianten-ID); alle Felder der Karte beziehen sich auf sie.
+function selectedVariant(slot, sel) {
+  return variantsOf(slot).find((v) => v.id === sel.get(slot.id)) ?? slot;
+}
+
 function openRoutineEdit(routine, isNew) {
-  const modal = openModal(isNew ? "Neues Workout" : "Bearbeiten", editBody(routine), {
+  const sel = new Map();
+  const pick = (ei) => selectedVariant(routine.exercises[ei], sel);
+  const modal = openModal(isNew ? "Neues Workout" : "Bearbeiten", editBody(routine, sel), {
     doneLabel: "Sichern",
     onDone: () => store.upsertRoutine(routine),
   });
   const body = modal.body;
-  const refresh = () => { body.innerHTML = editBody(routine); };
+  const refresh = () => { body.innerHTML = editBody(routine, sel); };
 
   body.addEventListener("input", (e) => {
-    const inp = e.target.closest("input, textarea"); if (!inp) return;
+    const inp = e.target.closest("input, textarea, select"); if (!inp) return;
     const f = inp.dataset.field;
     if (f === "rname") routine.name = inp.value;
-    else if (f === "ename") routine.exercises[+inp.dataset.ex].name = inp.value;
-    else if (f === "enote") routine.exercises[+inp.dataset.ex].note = inp.value;
-    else if (f === "inc") routine.exercises[+inp.dataset.ex].increment = num(inp.value);
+    else if (f === "rotate") routine.exercises[+inp.dataset.ex].rotateEvery = +inp.value;
+    else if (f === "ename") pick(+inp.dataset.ex).name = inp.value;
+    else if (f === "enote") pick(+inp.dataset.ex).note = inp.value;
+    else if (f === "inc") pick(+inp.dataset.ex).increment = num(inp.value);
     else if (f === "rmin" || f === "rmax") {
-      const e = routine.exercises[+inp.dataset.ex];
+      const e = pick(+inp.dataset.ex);
       const r = { ...repRange(e) };
       r[f === "rmin" ? "min" : "max"] = Math.round(num(inp.value));
       e.repRange = r;
     }
     else {
-      const tg = routine.exercises[+inp.dataset.ex].targets[+inp.dataset.t];
+      const tg = pick(+inp.dataset.ex).targets[+inp.dataset.t];
       tg[f] = f === "reps" ? Math.round(num(inp.value)) : num(inp.value);
     }
   });
-  body.addEventListener("click", (e) => {
+  body.addEventListener("click", async (e) => {
     const t = e.target.closest("[data-act]"); if (!t) return;
-    const act = t.dataset.act, ex = routine.exercises[+t.dataset.ex];
+    const act = t.dataset.act, ei = +t.dataset.ex;
+    const slot = routine.exercises[ei], ex = slot && pick(ei);
     if (act === "warm") { const tg = ex.targets[+t.dataset.t]; tg.isWarmup = !tg.isWarmup; refresh(); }
     else if (act === "del-set") { ex.targets.splice(+t.dataset.t, 1); refresh(); }
     else if (act === "add-set") { const l = ex.targets.filter((t) => !t.isWarmup).at(-1); ex.targets.push(mkTarget(l?.reps ?? 8, l?.weight ?? 0)); refresh(); }
@@ -1630,9 +1704,18 @@ function openRoutineEdit(routine, isNew) {
       refresh();
     }
     else if (act === "del-ex") {
-      const i = +t.dataset.ex;
-      const [removed] = routine.exercises.splice(i, 1); refresh();
-      toast(`${removed.name || "Übung"} entfernt`, () => { routine.exercises.splice(i, 0, removed); refresh(); });
+      // Mit Varianten wird nur die ausgewählte entfernt, sonst die ganze Übung.
+      const before = structuredClone(routine.exercises);
+      removeVariant(routine, ei, ex.id); refresh();
+      toast(`${ex.name || "Übung"} entfernt`, () => { routine.exercises = before; refresh(); });
+    }
+    else if (act === "var-pick") { sel.set(slot.id, t.dataset.vid); refresh(); }
+    else if (act === "var-main") { promoteVariant(routine, ei, ex.id); refresh(); }
+    else if (act === "var-add") {
+      const name = await pickVariantName(slot);
+      if (!name) return;
+      const v = makeVariant(slot, name);
+      addVariant(slot, v); sel.set(slot.id, v.id); refresh();
     }
     else if (act === "add-ex") { routine.exercises.push(mkExercise("", [mkTarget(8, 0)])); refresh(); }
     else if (act === "del-routine") {
@@ -1646,8 +1729,50 @@ function openRoutineEdit(routine, isNew) {
   });
 }
 
-function editBody(routine) {
-  const ex = routine.exercises.map((e, ei) => {
+// Name einer neuen Variante: Vorschlag antippen oder frei eingeben.
+function pickVariantName(slot) {
+  return new Promise((resolve) => {
+    let result = null;
+    const ideas = variantSuggestions(slot);
+    const sh = openSheet(`<div class="sheet-title">Variante zu ${esc(slot.name || "Übung")}</div>
+      <div class="sheet-new"><input type="text" placeholder="Eigene Variante" data-new>
+        <button class="btn btn-tint" data-add-new>＋</button></div>
+      ${ideas.length ? `<div class="sheet-list sheet-scroll">${ideas.map((n) =>
+        `<button class="sheet-item" data-idea="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
+      <button class="sheet-item sheet-cancel" data-cancel>Abbrechen</button>`,
+      { onClose: () => resolve(result) });
+    sh.el.addEventListener("click", (e) => {
+      const idea = e.target.closest("[data-idea]");
+      if (idea) { result = idea.dataset.idea; sh.close(); return; }
+      if (e.target.closest("[data-add-new]")) {
+        const inp = sh.el.querySelector("[data-new]");
+        if (!inp.value.trim()) { inp.focus(); return; }
+        result = inp.value.trim(); sh.close(); return;
+      }
+      if (e.target.closest("[data-cancel]")) sh.close();
+    });
+  });
+}
+
+const ROTATE_OPTIONS = [[0, "Aus"], [1, "jede Einheit"], [2, "alle 2 Einheiten"], [4, "alle 4 Einheiten"],
+  [6, "alle 6 Einheiten"], [8, "alle 8 Einheiten"]];
+
+function variantsHtml(slot, cur, ei) {
+  const all = variantsOf(slot);
+  const chips = all.length > 1 ? all.map((v) =>
+    `<button class="chip ${v === cur ? "on" : ""}" data-act="var-pick" data-ex="${ei}" data-vid="${v.id}">${esc(v.name || "Ohne Name")}</button>`).join("") : "";
+  const every = slot.rotateEvery ?? 0;
+  return `<div class="setrow"><div class="chips var-chips">${chips}
+      <button class="chip" data-act="var-add" data-ex="${ei}">＋ Variante</button></div></div>` +
+    (all.length > 1 ? `<div class="setrow"><span class="unit">🔁 Automatisch wechseln</span><span class="spacer"></span>
+      <select data-field="rotate" data-ex="${ei}">${ROTATE_OPTIONS.map(([n, l]) =>
+        `<option value="${n}" ${n === every ? "selected" : ""}>${l}</option>`).join("")}</select></div>` : "") +
+    (cur !== slot ? `<div class="setrow"><button class="btn-text" data-act="var-main" data-ex="${ei}">Als Hauptübung verwenden</button></div>` : "");
+}
+
+function editBody(routine, sel) {
+  const ex = routine.exercises.map((slot, ei) => {
+    const e = selectedVariant(slot, sel);
     const targets = e.targets.map((t, ti) => `
       <div class="setrow">
         <button class="check ${t.isWarmup ? "won" : ""}" data-act="warm" data-ex="${ei}" data-t="${ti}"
@@ -1662,6 +1787,7 @@ function editBody(routine) {
         <button class="del-x" data-act="del-set" data-ex="${ei}" data-t="${ti}" aria-label="Satz löschen">✕</button>
       </div>`).join("");
     return `<div class="modal-grp">
+      ${variantsHtml(slot, e, ei)}
       <div class="setrow"><input type="text" style="width:100%;font-weight:650" placeholder="Übungsname"
         value="${esc(e.name)}" data-field="ename" data-ex="${ei}"></div>
       <div class="setrow"><textarea class="ex-note-input" rows="1" placeholder="Notiz (z. B. Griff, Tempo, Hinweise)"
@@ -1682,7 +1808,7 @@ function editBody(routine) {
         <span class="spacer"></span>
         <input class="w-kg" type="number" inputmode="decimal" step="0.25" value="${e.increment}" data-field="inc" data-ex="${ei}">
         <span class="unit">kg</span></div>
-      <div class="setrow"><button class="btn-text btn-danger" data-act="del-ex" data-ex="${ei}">Übung entfernen</button></div>
+      <div class="setrow"><button class="btn-text btn-danger" data-act="del-ex" data-ex="${ei}">${slot.alts?.length ? "Diese Variante entfernen" : "Übung entfernen"}</button></div>
     </div>`;
   }).join("");
   return `<div class="modal-grp"><div class="setrow"><input type="text" style="width:100%"
