@@ -8,7 +8,7 @@ import {
   workoutStats, WORKOUT_METRICS, sessionStrengthIndex, fmtVolume, fmtMetric, uid,
   liftClass, repRange, progressionPlan,
   restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
-  repRangeFromHistory, freshStart,
+  repRangeFromHistory, freshStart, lightWeight,
   rotationState, makeVariant, addVariant, promoteVariant, removeVariant, variantSuggestions,
 } from "./model.js";
 
@@ -873,6 +873,67 @@ const DAY = 86400000;
   resolveOpenSets(ses, "drop");
   eq(ses.exercises[0].sets.length, 1, "nur der gemachte Satz bleibt");
   eqs(ses.exercises[0].sets[0].isDrop, undefined, "verwaister Dropsatz wird Arbeitssatz");
+}
+
+// ---------- Tagesform bestimmt die Vorgaben ----------
+{
+  const DAY = 86400000;
+  eq(lightWeight(10, 2.5), 7.5, "10 kg → 7,5 kg");
+  eq(lightWeight(45, 2.5), 40, "schwere Übung rund 10 % leichter");
+  eq(lightWeight(15, 1.25), 13.75, "kleiner Schritt");
+  eq(lightWeight(5, 2.5), 5, "Halbierung vermeiden: Gewicht bleibt");
+  const mk = () => {
+    const r = routine("Push", [exercise("Schulterpresse", [setTarget(6, 10), setTarget(6, 10)], 2.5)]);
+    r.exercises[0].repRange = { min: 6, max: 10 };
+    const s = freshStore([r]);
+    logSession(s, r, 1 * DAY, [[8, 10, true], [7, 10, true]]);
+    return s;
+  };
+  let s = mk(), r = s.routines[0];
+  const at = (form) => s.makeSession(r, form).exercises[0];
+  eq(at("top").sets[0].reps, 9, "top: +1 Wdh");
+  eq(at("ok").sets[0].reps, 8, "ok: wie letztes Mal");
+  eq(at("ok").sets[0].weight, 10, "ok: gleiches Gewicht");
+  eq(at("low").sets[0].weight, 7.5, "low: einen Schritt leichter");
+  eq(at("low").sets[0].reps, 8, "low: Wdh wie letztes Mal");
+  eqs(at("low").light, true, "low: als leicht gekennzeichnet");
+
+  const run = (day, form, sets) => {
+    const ses = s.makeSession(r, form);
+    ses.date = new Date(day * DAY).toISOString();
+    ses.exercises[0].sets = sets.map(([reps, weight]) => ({ id: "x", reps, weight, isWarmup: false, completed: true }));
+    s.saveSession(ses);
+    return ses.exercises[0];
+  };
+  eqs(run(2, "low", [[8, 7.5], [8, 7.5]]).light, true, "leichter Tag bleibt leicht");
+  eq(at("top").sets[0].weight, 10, "danach wieder volles Gewicht");
+  eqs(s.progressionStatus(ex0(s)).kind, "progressing", "leichter Tag ist kein Rückschritt");
+  eqs(run(3, "low", [[15, 7.5], [15, 7.5]]).light, true, "viele Wdh mit weniger Gewicht setzen das Gewicht nicht zurück");
+  eqs(run(4, "low", [[10, 10], [10, 10]]).light, undefined, "volle Leistung trotz schlechter Form zählt");
+  eqs(s.plan(ex0(s)).kind, "up", "und löst die Steigerung aus");
+
+  // Vorgemerkte Gewichte gehen vor
+  s = mk(); r = s.routines[0];
+  s.setTargetWeight(12.5, r.id, ex0(s).id);
+  eq(at("low").sets[0].weight, 12.5, "von Hand festgelegtes Gewicht bleibt");
+
+  // Mitten im Training ändern
+  s = mk(); r = s.routines[0];
+  const ses = s.makeSession(r, "top");
+  const undo = s.applyForm(ses, "low");
+  eq(ses.exercises[0].sets[0].weight, 7.5, "offene Übung angepasst");
+  undo();
+  eq(ses.exercises[0].sets[0].weight, 10, "rückgängig");
+  eqs(ses.exercises[0].light, undefined, "Kennzeichnung rückgängig");
+  ses.exercises[0].sets[0].completed = true;
+  s.applyForm(ses, "low");
+  eq(ses.exercises[0].sets[1].weight, 10, "angefangene Übung bleibt");
+
+  // Körpergewicht: weniger Wdh
+  const b = routine("Pull", [exercise("Klimmzüge", [setTarget(6, 0)], 2.5)]);
+  s = freshStore([b]);
+  logSession(s, b, 1 * DAY, [[6, 0, true]]);
+  eq(s.makeSession(b, "low").exercises[0].sets[0].reps, 4, "Körpergewicht: 2 Wdh weniger");
 }
 
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);
