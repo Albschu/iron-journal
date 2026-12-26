@@ -1,6 +1,6 @@
 import {
   Store, routine as mkRoutine, exercise as mkExercise, setTarget as mkTarget,
-  exerciseVolume, exerciseTopWeight, sessionVolume, sessionCompletedSetCount,
+  exerciseVolume, effectiveWeight, pulleysOf, exerciseTopWeight, sessionVolume, sessionCompletedSetCount,
   topTargetWeight, workingSets, best1RM, linearTrend,
   warmupTargets, topWorkingWeight,
   rangeStart, trainingHeatmap, personalRecords,
@@ -947,7 +947,7 @@ function openSession(session, opts = {}) {
     // Nur tatsächlich abgehakte Arbeitssätze zählen – nicht das geplante Volumen.
     const doneVol = session.exercises.reduce((sum, e) =>
       sum + e.sets.filter((s) => s.completed && !s.isWarmup)
-        .reduce((n, s) => n + s.reps * s.weight, 0), 0);
+        .reduce((n, s) => n + s.reps * effectiveWeight(s.weight, e), 0), 0);
     el.querySelector(".ss-txt").innerHTML =
       `⏱ ${fmtClock(secs)} &nbsp;·&nbsp; ${done}/${total} Sätze &nbsp;·&nbsp; ${Math.round(doneVol)} kg`;
     el.querySelector(".prog i").style.width = total ? `${Math.round((done / total) * 100)}%` : "0";
@@ -1104,6 +1104,7 @@ function openSession(session, opts = {}) {
     const ex = session.exercises[ei];
     const act = await actionSheet(ex.name, [
       ...(ei < session.exercises.length - 1 ? [{ label: "⤓ Später machen (ans Ende)", act: "later" }] : []),
+      { label: "◎ Seilzug: 1 oder 2 Rollen", act: "pulleys" },
       { label: "⇄ Gegen andere Übung tauschen", act: "swap" },
       { label: "⤼ Heute überspringen", act: "skip", danger: true },
     ]);
@@ -1116,7 +1117,27 @@ function openSession(session, opts = {}) {
       touch(); refresh();
     } else if (act === "swap") {
       await swapExercise(ei);
+    } else if (act === "pulleys") {
+      await choosePulleys(ei);
     }
+  }
+
+  // Seilzug mit 1 oder 2 Rollen (bei 2 kommt nur das halbe Gewicht an).
+  async function choosePulleys(ei) {
+    const ex = session.exercises[ei];
+    const mark = (n) => (ex.pulleys === n ? " ✓" : "");
+    const act = await actionSheet(`${ex.name}: Rollen am Seilzug`, [
+      { label: `1 Rolle – volles Gewicht${mark(1)}`, act: "1" },
+      { label: `2 Rollen – halbes Gewicht${mark(2)}`, act: "2" },
+    ]);
+    if (!act || +act === ex.pulleys) return;
+    // Vergangene Einheit: nur richtigstellen, eingetragene Gewichte bleiben.
+    if (edit) { ex.pulleys = +act; refresh(); return; }
+    const first = !(store.exercise(ex.exerciseId) ?? ex).pulleys;
+    const undo = store.setPulleys(ex, +act);
+    touch(); refresh();
+    toast(first ? `${pulleyTxt(ex)} – gilt auch für den bisherigen Verlauf`
+      : `${pulleyTxt(ex)} – offene Sätze umgerechnet`, () => { undo(); touch(); refresh(); });
   }
 
   // Tauschen: nur heute, dauerhaft oder ab jetzt im automatischen Wechsel.
@@ -1191,7 +1212,9 @@ function openSession(session, opts = {}) {
     }
     const ei = +t.dataset.ex;
     const ex = session.exercises[ei];
-    if (act === "toggle") {
+    if (act === "pulleys") {
+      choosePulleys(ei);
+    } else if (act === "toggle") {
       const s = ex.sets[+t.dataset.set];
       s.completed = !s.completed;
       touch(); refresh();
@@ -1354,7 +1377,7 @@ function openSummary(session, onSaved) {
     const s = sessionSummary(store, session);
     const vol = openMode === "complete" && s.setsOpen
       ? s.volume + session.exercises.reduce((n, e) =>
-          n + workingSets(e.sets).filter((x) => !x.completed).reduce((m, x) => m + x.reps * x.weight, 0), 0)
+          n + workingSets(e.sets).filter((x) => !x.completed).reduce((m, x) => m + x.reps * effectiveWeight(x.weight, e), 0), 0)
       : s.volume;
     const sets = s.setsDone + (openMode === "complete" ? s.setsOpen : 0);
     let html = `<div class="sum-hero">
@@ -1469,6 +1492,20 @@ function sessionPlan(session, ei) {
   return html;
 }
 
+function pulleyTxt(ex) {
+  return pulleysOf(ex) === 2 ? "2 Rollen" : "1 Rolle";
+}
+
+// Knopf mit der Rollenzahl; bei 2 Rollen steht die echte Last dabei.
+function pulleyChip(ex, ei, edit) {
+  if (!ex.pulleys && !edit) return "";
+  const top = topWorkingWeight(ex.sets);
+  if (!ex.pulleys && !top) return "";
+  const txt = !ex.pulleys ? "Rollen angeben"
+    : pulleyTxt(ex) + (ex.pulleys === 2 && top ? ` · echte Last ${fmtWeight(effectiveWeight(top, ex))}` : "");
+  return `<div style="margin:0 16px 8px"><button class="chip ${ex.pulleys ? "on" : ""}" data-act="pulleys" data-ex="${ei}">◎ ${txt}</button></div>`;
+}
+
 function sessionBody(session, { edit = false, formOpen = false } = {}) {
   // Erster offener Satz (in Übungsreihenfolge) = „jetzt dran“.
   let cur = null;
@@ -1486,7 +1523,7 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
     }
     const last = store.lastSession(ex.exerciseId);
     const lastTxt = last ? "Zuletzt: " + workingSets(last.logged.sets)
-      .map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ") : "";
+      .map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ") + (last.logged.converted ? ` (umgerechnet auf ${pulleyTxt(last.logged)})` : "") : "";
     const sets = ex.sets.map((s, si) => {
       const isCur = cur && cur.ei === ei && cur.si === si;
       return `
@@ -1507,6 +1544,7 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
         ${rtEx ? `<button class="mini-link" data-act="exprog" data-exid="${ex.exerciseId}" aria-label="Fortschritt anzeigen">📈</button>` : ""}${menuBtn}</div>
       ${note ? `<div class="ex-note">📝 ${esc(note)}</div>` : ""}
       ${plan}
+      ${pulleyChip(ex, ei, edit)}
       ${lastTxt && !edit ? `<div class="sub2" style="margin:-2px 16px 6px;color:var(--faint)">${esc(lastTxt)}</div>` : ""}
       <div class="modal-grp" style="margin-top:4px">${sets}
         <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Satz hinzufügen</button>
@@ -1532,7 +1570,7 @@ function openSessionDetail(id) {
   const body = `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
     (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">📝 ${esc(form.join(" · "))}</div></div>` : "") +
     s.exercises.map((ex) => `
-    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.deload ? " · Deload" : ""}</div>
+    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${ex.deload ? " · Deload" : ""}</div>
     ${ex.sets.length ? `<div class="card">${ex.sets.map((set) => `
       <div class="setrow">
         <span class="check ${set.completed ? "on" : ""}" style="cursor:default">${set.completed ? "✓" : ""}</span>
@@ -1602,7 +1640,7 @@ function openProgress(routineId, exerciseId) {
       table = `<div class="section-title">Verlauf</div><div class="card tbl">` +
         hist.slice().reverse().map((h) => `<div class="trow">
           <div class="d">${fmtDate(h.date)}</div>
-          <div class="s">${workingSets(h.logged.sets).map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ")}</div>
+          <div class="s">${workingSets(h.raw.sets).map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ")}${h.raw.pulleys ? ` · ${pulleyTxt(h.raw)}` : ""}</div>
         </div>`).join("") + `</div>`;
     }
     const st = store.progressionStatus(ex);

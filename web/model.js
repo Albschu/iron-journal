@@ -36,8 +36,30 @@ export function workingSets(sets) {
   return sets.filter((s) => !s.isWarmup);
 }
 
+// Seilzug: Bei 2 Rollen (lose Rolle) kommt nur die Hälfte des eingestellten
+// Gewichts an. Gespeichert wird immer das, was am Gerät steckt, plus die
+// Rollenzahl (logged.pulleys bzw. ex.pulleys, fehlend = 1). Volumen und
+// Kraft-Index rechnen mit der echten Last; der Verlauf einer Übung wird auf ihre
+// aktuelle Rollenzahl umgerechnet (Store.history).
+export function pulleysOf(x) {
+  return x?.pulleys === 2 ? 2 : 1;
+}
+
+/// Echte Last eines Satzes.
+export function effectiveWeight(weight, x) {
+  return weight / pulleysOf(x);
+}
+
+/// Geloggte Übung auf eine andere Rollenzahl umgerechnet (gleiche echte Last).
+export function convertPulleys(logged, pulleys) {
+  const f = pulleys / pulleysOf(logged);
+  if (f === 1) return logged;
+  return { ...logged, pulleys, converted: true, sets: logged.sets.map((s) => ({ ...s, weight: s.weight * f })) };
+}
+
 export function exerciseVolume(loggedExercise) {
-  return workingSets(loggedExercise.sets).reduce((sum, s) => sum + s.reps * s.weight, 0);
+  return workingSets(loggedExercise.sets)
+    .reduce((sum, s) => sum + s.reps * effectiveWeight(s.weight, loggedExercise), 0);
 }
 
 export function exerciseTopWeight(loggedExercise) {
@@ -200,7 +222,7 @@ export function trainingHeatmap(sessions, weeks = 12, now = new Date()) {
 /// Volumen wächst er nicht durch zusätzliche Sätze, sondern nur durch stärkere
 /// Sätze – ein Maß dafür, wie stark die Einheit war, nicht wie lang.
 export function sessionStrengthIndex(session) {
-  return session.exercises.reduce((sum, e) => sum + best1RM(e), 0);
+  return session.exercises.reduce((sum, e) => sum + best1RM(e) / pulleysOf(e), 0);
 }
 
 /// Auswertbare Metriken je Einheit. `unit` steuert die Formatierung in der UI.
@@ -365,7 +387,9 @@ export function progressionPlan(ex, history) {
   const real = history.filter((e) => !e.logged.deload);
   const last = real.at(-1) ?? history.at(-1);
   if (!last) return { kind: "start", range, step };
-  const from = exerciseTopWeight(last.logged);
+  // Nach einem Rollenwechsel auf ein einstellbares Gewicht runden.
+  const top = exerciseTopWeight(last.logged);
+  const from = last.logged.converted ? roundToStep(top, step || 2.5) : top;
   const base = { range, step, from, last: last.logged };
   if (ex.nextWeight > 0) return { ...base, kind: "manual", to: ex.nextWeight };
   if (ex.deloadNext) return { ...base, kind: "deload", to: roundToStep(from * DELOAD_FACTOR, step || 2.5) };
@@ -553,7 +577,7 @@ export function sessionSummary(store, session, now = new Date()) {
   const end = session.endDate ? new Date(session.endDate) : now;
   const done = (e) => workingSets(e.sets).filter((s) => s.completed);
   const vol = session.exercises.reduce((sum, e) =>
-    sum + done(e).reduce((n, s) => n + s.reps * s.weight, 0), 0);
+    sum + exerciseVolume({ ...e, sets: done(e) }), 0);
   const setsDone = session.exercises.reduce((n, e) => n + done(e).length, 0);
   const setsOpen = session.exercises.reduce((n, e) =>
     n + workingSets(e.sets).filter((s) => !s.completed).length, 0);
@@ -567,7 +591,7 @@ export function sessionSummary(store, session, now = new Date()) {
   for (const e of session.exercises) {
     const sets = done(e);
     if (!sets.length) continue;
-    const cur = best1RM({ sets });
+    const cur = best1RM(convertPulleys({ ...e, sets }, pulleysOf(store.exercise(e.exerciseId) ?? e)));
     const before = store.history(e.exerciseId)
       .filter((h) => h.id !== session.id && new Date(h.date) < start)
       .map((h) => best1RM(h.logged));
@@ -672,8 +696,51 @@ export class Store {
   /// Geloggte Übung mit Vorbefüllung (auch zum Tauschen/Hinzufügen im Training).
   makeLoggedExercise(ex) {
     const logged = { id: uid(), exerciseId: ex.id, name: ex.name, sets: this._prefillSets(ex) };
+    if (ex.pulleys) logged.pulleys = ex.pulleys;
     if (ex.deloadNext) logged.deload = true;
     return logged;
+  }
+
+  /// Rollenzahl (1 | 2) im laufenden Training wählen; merkt sie sich für die
+  /// Übung. Beim allerersten Mal wird nur beschriftet: Die Gewichte bleiben, und
+  /// der bisherige Verlauf ohne Angabe bekommt dieselbe Rollenzahl. Danach ist es
+  /// ein echter Wechsel: Offene Sätze werden auf die gleiche echte Last
+  /// umgerechnet, abgehakte bleiben wie eingetragen. Liefert eine
+  /// Rückgängig-Funktion.
+  setPulleys(logged, pulleys) {
+    const ex = this.exercise(logged.exerciseId);
+    const known = ex ? ex.pulleys : logged.pulleys;
+    const oldLogged = logged.pulleys;
+    const oldEx = ex && structuredClone(ex);
+    const oldWeights = logged.sets.map((s) => [s, s.weight]);
+    const stamped = [];
+    const step = ex?.increment > 0 ? ex.increment : 2.5;
+    const f = pulleys / pulleysOf(logged);
+    if (known && f !== 1)
+      for (const s of logged.sets) if (!s.completed) s.weight = roundToStep(s.weight * f, step);
+    logged.pulleys = pulleys;
+    if (ex) {
+      if (!known) {
+        for (const s of this.sessions) for (const e of s.exercises)
+          if (e.exerciseId === ex.id && !e.pulleys) { e.pulleys = pulleys; stamped.push(e); }
+      } else if (known !== pulleys) {
+        const g = pulleys / known;
+        for (const t of ex.targets) t.weight = roundToStep(t.weight * g, step);
+        if (ex.nextWeight > 0) ex.nextWeight = roundToStep(ex.nextWeight * g, step);
+      }
+      ex.pulleys = pulleys;
+      this._save();
+    }
+    const restore = (o, key, v) => { if (v === undefined) delete o[key]; else o[key] = v; };
+    return () => {
+      for (const [s, w] of oldWeights) s.weight = w;
+      restore(logged, "pulleys", oldLogged);
+      for (const e of stamped) delete e.pulleys;
+      if (ex) {
+        for (const k of ["pulleys", "nextWeight", "targets"]) restore(ex, k, oldEx[k]);
+        this._save();
+      }
+    };
   }
 
   /// Ad-hoc-Übung nur für diese Einheit (nicht in einem Workout hinterlegt).
@@ -724,6 +791,7 @@ export class Store {
     const recent = this.history(ex.id).filter((e) => !e.logged.deload).slice(-3);
     let want = Math.max(0, ...recent.map((e) => workingSets(e.logged.sets).length));
     if (recent.length < 2) want = Math.max(want, ex.targets.filter((t) => !t.isWarmup).length);
+    if (p.last.converted) for (const s of sets) s.weight = roundToStep(s.weight, p.step || 2.5);
     const work = sets.filter((s) => !s.isWarmup);
     for (let i = work.length; i < want; i++)
       sets.push({ reps: p.range.min, weight: work.at(-1)?.weight ?? 0, isWarmup: false });
@@ -773,8 +841,10 @@ export class Store {
     this._save();
   }
 
-  // Verlauf einer Übung, chronologisch (älteste zuerst).
+  // Verlauf einer Übung, chronologisch (älteste zuerst). `logged` ist auf die
+  // aktuelle Rollenzahl der Übung umgerechnet, `raw` ist wie eingetragen.
   history(exerciseId) {
+    const pulleys = pulleysOf(this.exercise(exerciseId));
     return this.sessions
       .slice()
       .sort((a, b) => new Date(a.date) - new Date(b.date))
@@ -782,7 +852,7 @@ export class Store {
         // Übersprungene Übungen (keine Arbeitssätze) zählen nicht als Einheit –
         // sonst würden sie als „kein Fortschritt“ in die Stagnation eingehen.
         const logged = s.exercises.find((e) => e.exerciseId === exerciseId && workingSets(e.sets).length);
-        return logged ? { id: s.id, date: s.date, logged } : null;
+        return logged ? { id: s.id, date: s.date, logged: convertPulleys(logged, pulleys), raw: logged } : null;
       })
       .filter(Boolean);
   }
@@ -801,7 +871,8 @@ export class Store {
     const logged = liveSession?.exercises.find((e) => e.exerciseId === exerciseId && workingSets(e.sets).length);
     if (!logged) return h;
     return [...h.filter((e) => e.id !== liveSession.id),
-      { id: liveSession.id, date: liveSession.date, logged }];
+      { id: liveSession.id, date: liveSession.date, raw: logged,
+        logged: convertPulleys(logged, pulleysOf(this.exercise(exerciseId))) }];
   }
 
   /// Status einer Übung für Steigerung-Tab und „Warum?“. kind ∈ noData |
