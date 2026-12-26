@@ -402,8 +402,8 @@ const doneWorking = (logged) => workingSets(logged.sets).filter((s) => s.complet
 export function progressionPlan(ex, history) {
   const range = repRange(ex);
   const step = ex.increment > 0 ? ex.increment : 0;
-  // Nach einem Deload zählt die Einheit davor.
-  const real = history.filter((e) => !e.logged.deload);
+  // Nach einem Deload oder leichten Tag zählt die Einheit davor.
+  const real = history.filter((e) => !e.logged.deload && !e.logged.light);
   const last = real.at(-1) ?? history.at(-1);
   if (!last) return { kind: "start", range, step };
   // Nach einem Rollenwechsel auf ein einstellbares Gewicht runden.
@@ -429,6 +429,42 @@ export function progressionPlan(ex, history) {
     return { ...base, kind: "down", to: from - step };
   }
   return { ...base, kind: "reps", to: from, bodyweight };
+}
+
+// MARK: - Tagesform
+//
+// Vor dem Training gewählt (session.form). Die Vorgaben sind immer das Minimum,
+// mehr ist erwünscht:
+//   top – normaler Plan
+//   ok  – mindestens wie letztes Mal (Gewicht wie geplant, keine +1 Wdh)
+//   low – rund 10 %, mindestens einen Gewichtsschritt leichter. Wäre der kleinste
+//         Schritt mehr als 30 % (z. B. 5 → 2,5 kg), bleibt das Gewicht und es
+//         sind 2 Wdh weniger.
+// Leichtere Übungen tragen logged.light und zählen nicht für die Steigerung,
+// außer du schaffst trotzdem mindestens die Leistung von letztem Mal.
+export const LIGHT_FACTOR = 0.9;
+export const LIGHT_MAX_DROP = 0.3;
+
+export function lightWeight(weight, step) {
+  if (!(weight > 0) || !(step > 0)) return weight;
+  const w = Math.min(weight - step, roundToStep(weight * LIGHT_FACTOR, step));
+  return w >= weight * (1 - LIGHT_MAX_DROP) - 1e-9 ? w : weight;
+}
+
+function lightenSets(sets, step, min) {
+  const before = topWorkingWeight(sets);
+  const out = sets.map((s) => {
+    if (s.isWarmup || s.isDrop) return s;
+    const weight = lightWeight(s.weight, step);
+    return { ...s, weight, reps: weight < s.weight ? Math.max(s.reps, min) : Math.max(1, s.reps - 2) };
+  });
+  const after = topWorkingWeight(out);
+  if (after < before) for (const s of out) {
+    if (s.isDrop) s.weight = roundToStep(s.weight * after / before, step);
+    // Aufwärmsätze bleiben leichter als die Arbeitssätze.
+    else if (s.isWarmup && s.weight >= after) s.weight = Math.max(0, after - step);
+  }
+  return out;
 }
 
 // MARK: - Varianten & automatischer Wechsel
@@ -701,7 +737,8 @@ export class Store {
   // Eine neue Einheit aus einer Routine: vorbefüllt mit den zuletzt
   // tatsächlich ausgeführten Sätzen (Fallback: Vorgaben) – bei erreichtem
   // Wiederholungsziel automatisch um die Schrittweite erhöht.
-  makeSession(rt) {
+  // form = Tagesform (top | ok | low), siehe „Tagesform“ oben.
+  makeSession(rt, form = "top") {
     return {
       id: uid(),
       routineId: rt.id,
@@ -709,13 +746,15 @@ export class Store {
       date: new Date().toISOString(),
       note: "",
       tags: [],
-      exercises: rt.exercises.map((ex) => this.makeLoggedExercise(this.active(ex))),
+      form,
+      exercises: rt.exercises.map((ex) => this.makeLoggedExercise(this.active(ex), form)),
     };
   }
 
   /// Geloggte Übung mit Vorbefüllung (auch zum Tauschen/Hinzufügen im Training).
-  makeLoggedExercise(ex) {
-    const logged = { id: uid(), exerciseId: ex.id, name: ex.name, sets: this._prefillSets(ex) };
+  makeLoggedExercise(ex, form = "top") {
+    const logged = { id: uid(), exerciseId: ex.id, name: ex.name, sets: this._prefillSets(ex, form) };
+    if (this._isLight(ex, form)) logged.light = true;
     if (ex.pulleys) logged.pulleys = ex.pulleys;
     if (ex.deloadNext) logged.deload = true;
     return logged;
@@ -796,7 +835,46 @@ export class Store {
     return progressionPlan(ex, this.history(ex.id));
   }
 
-  _prefillSets(ex) {
+  // Deload und von Hand festgelegtes Gewicht gelten auch an schlechten Tagen.
+  _isLight(ex, form) {
+    return form === "low" && ["reps", "up", "down"].includes(this.plan(ex).kind);
+  }
+
+  /// Tagesform im laufenden Training ändern: Übungen ohne abgehakten Satz werden
+  /// neu vorbefüllt. Liefert eine Rückgängig-Funktion.
+  applyForm(session, form) {
+    const before = { form: session.form, ex: session.exercises.map((e) => ({ e, sets: e.sets, light: e.light })) };
+    session.form = form;
+    for (const e of session.exercises) {
+      const ex = this.exercise(e.exerciseId);
+      if (!ex || e.skipped || e.sets.some((s) => s.completed)) continue;
+      const fresh = this.makeLoggedExercise(ex, form);
+      e.sets = fresh.sets;
+      if (fresh.light) e.light = true; else delete e.light;
+    }
+    return () => {
+      session.form = before.form;
+      for (const { e, sets, light } of before.ex) {
+        e.sets = sets;
+        if (light) e.light = true; else delete e.light;
+      }
+    };
+  }
+
+  // Leichter Tag, aber trotzdem mindestens so stark wie beim letzten normalen
+  // Training? Dann zählt die Übung ganz normal für die Steigerung.
+  _earnedDespiteLight(session, logged) {
+    const pulleys = pulleysOf(this.exercise(logged.exerciseId));
+    const ref = this.history(logged.exerciseId)
+      .filter((h) => h.id !== session.id && !h.logged.light && !h.logged.deload &&
+        new Date(h.date) < new Date(session.date)).at(-1);
+    if (!ref) return true;
+    const now = convertPulleys({ ...logged, sets: doneWorking(logged) }, pulleys);
+    return exerciseTopWeight(now) >= exerciseTopWeight(ref.logged) &&
+      progressSignal(now) >= progressSignal(ref.logged);
+  }
+
+  _prefillSets(ex, form = "top") {
     const p = this.plan(ex);
     if (p.kind === "start") {
       return ex.targets.map((t) => ({
@@ -808,7 +886,7 @@ export class Store {
     // Satzzahl nicht unter deine übliche – das Maximum der letzten 3 Einheiten
     // (bei weniger als 2 Einheiten mindestens die Vorgabe). Fehlende Sätze
     // kommen mit dem letzten Arbeitsgewicht und der Wdh-Untergrenze dazu.
-    const recent = this.history(ex.id).filter((e) => !e.logged.deload).slice(-3);
+    const recent = this.history(ex.id).filter((e) => !e.logged.deload && !e.logged.light).slice(-3);
     let want = Math.max(0, ...recent.map((e) => workingSets(e.logged.sets).length));
     if (recent.length < 2) want = Math.max(want, ex.targets.filter((t) => !t.isWarmup).length);
     if (p.last.converted) for (const s of sets) s.weight = roundToStep(s.weight, p.step || 2.5);
@@ -818,7 +896,7 @@ export class Store {
 
     const { min, max } = p.range;
     const step = p.step || 2.5;
-    return sets.map((s) => {
+    const filled = sets.map((s) => {
       let { reps, weight } = s;
       if (s.isDrop) {
         // Dropsatz wie letztes Mal; ändert sich das Arbeitsgewicht, zieht er im
@@ -829,10 +907,11 @@ export class Store {
         else if (p.kind === "down") { weight = Math.max(0, weight - p.step); reps = min; }
         else if (p.kind === "deload") weight = roundToStep(weight * DELOAD_FACTOR, step);
         else if (p.kind === "manual") weight = p.to;
-        else if (p.kind === "reps") reps = p.bodyweight ? reps + 1 : Math.min(reps + 1, max);
+        else if (p.kind === "reps" && form === "top") reps = p.bodyweight ? reps + 1 : Math.min(reps + 1, max);
       }
       return { id: uid(), reps, weight, isWarmup: s.isWarmup, ...(s.isDrop && { isDrop: true }), completed: false };
     });
+    return this._isLight(ex, form) ? lightenSets(filled, p.step, min) : filled;
   }
 
   // -- Deload per Tipp: nächste Einheit der Übung mit −10 % --
@@ -844,6 +923,7 @@ export class Store {
   }
 
   saveSession(session) {
+    for (const e of session.exercises) if (e.light && this._earnedDespiteLight(session, e)) delete e.light;
     const idx = this.sessions.findIndex((s) => s.id === session.id);
     if (idx >= 0) this.sessions[idx] = session;
     else this.sessions.unshift(session);
@@ -904,7 +984,8 @@ export class Store {
   /// deloadSuggested | deloadPlanned | deloaded | fresh (nach Pause/Gerätewechsel).
   /// liveSession (optional): laufende Einheit, die als neueste mitzählt.
   progressionStatus(ex, liveSession = null) {
-    const all = this._historyWithLive(ex.id, liveSession);
+    // Leichte Tage (Tagesform) sind kein Rückschritt.
+    const all = this._historyWithLive(ex.id, liveSession).filter((e) => !e.logged.light);
     if (ex.deloadNext && !(all.at(-1)?.logged.deload)) return { kind: "deloadPlanned" };
     // Nach einem Deload beginnt die Bewertung frisch.
     const dl = all.findLastIndex((e) => e.logged.deload);
@@ -942,7 +1023,7 @@ export class Store {
   /// Kennzahlen der letzten beiden Einheiten einer Übung – Datenbasis für die
   /// „Warum?“-Erklärung hinter der Status-Pille. null bei < 2 Einheiten.
   progressComparison(exerciseId, liveSession = null) {
-    const h = this._historyWithLive(exerciseId, liveSession);
+    const h = this._historyWithLive(exerciseId, liveSession).filter((e) => !e.logged.light);
     if (h.length < 2) return null;
     const metrics = (e) => {
       const ws = workingSets(e.logged.sets);

@@ -795,8 +795,14 @@ screen.addEventListener("click", (e) => {
     // Kein stilles Überschreiben einer angefangenen Einheit.
     const draft = store.loadDraft();
     if (draft && !confirm(`Angefangene Einheit „${draft.routineName}“ verwerfen und neu starten?`)) return;
-    if (draft) store.clearDraft();
-    openSession(store.makeSession(store.routines[+b.dataset.i]));
+    const rt = store.routines[+b.dataset.i];
+    askForm(rt.name).then((f) => {
+      if (!f) return;
+      if (draft) store.clearDraft();
+      const session = store.makeSession(rt, f.form);
+      session.tags = f.tags;
+      openSession(session);
+    });
   }
   else if (a === "resume-draft") { const d = store.loadDraft(); if (d) openSession(d, { resumed: true }); }
   else if (a === "gist") openGistSettings();
@@ -872,6 +878,53 @@ function actionSheet(title, items) {
       const b = e.target.closest("[data-pick]"); if (!b) return;
       picked = b.dataset.pick || null;
       sh.close();
+    });
+  });
+}
+
+// ---------- Tagesform vor dem Training ----------
+// Bestimmt, wie schwer die Vorgaben sind (store.makeSession). „Top fit“ startet
+// sofort, sonst kommt noch die Frage nach dem Warum.
+const FORMS = {
+  top: { label: "💪 Top fit", hint: "Normaler Plan mit Steigerung" },
+  ok:  { label: "🙂 Geht so", hint: "Mindestens wie letztes Mal" },
+  low: { label: "🥱 Nicht fit", hint: "Leichtere Gewichte, z. B. 7,5 statt 10 kg" },
+};
+const TOP_TAG = "💪 Top fit";
+
+function askForm(title) {
+  return new Promise((resolve) => {
+    let result = null, form = null;
+    const tags = new Set();
+    const sh = openSheet(`<div class="sheet-title">Wie fit bist du heute?<span class="np-sub">${esc(title)} · Vorgaben sind das Minimum, mehr ist immer gut</span></div>
+      <div class="sheet-list">${Object.entries(FORMS).map(([k, f]) =>
+        `<button class="sheet-item form-item" data-form="${k}"><b>${f.label}</b><span class="np-sub">${f.hint}</span></button>`).join("")}</div>
+      <div data-why hidden><div class="sheet-group">Warum? (optional)</div>
+        <div class="chips">${DAY_TAGS.filter((t) => t !== TOP_TAG).map((t) =>
+          `<button class="chip" data-tag="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+        <div class="ex-note" data-pain hidden>Was wehtut, lieber über „⋯“ überspringen.</div>
+        <button class="btn btn-block btn-tint" data-go>Training starten</button></div>
+      <button class="sheet-item sheet-cancel" data-cancel>Abbrechen</button>`,
+      { onClose: () => resolve(result) });
+    const start = () => { result = { form, tags: form === "top" ? [TOP_TAG] : [...tags] }; sh.close(); };
+    sh.el.addEventListener("click", (e) => {
+      const f = e.target.closest("[data-form]");
+      if (f) {
+        form = f.dataset.form;
+        if (form === "top") { start(); return; }
+        sh.el.querySelectorAll("[data-form]").forEach((b) => b.classList.toggle("on", b === f));
+        sh.el.querySelector("[data-why]").hidden = false;
+        return;
+      }
+      const t = e.target.closest("[data-tag]");
+      if (t) {
+        const on = t.classList.toggle("on");
+        on ? tags.add(t.dataset.tag) : tags.delete(t.dataset.tag);
+        sh.el.querySelector("[data-pain]").hidden = !tags.has("🤕 Schmerzen");
+        return;
+      }
+      if (e.target.closest("[data-go]")) start();
+      else if (e.target.closest("[data-cancel]")) sh.close();
     });
   });
 }
@@ -1175,7 +1228,7 @@ function openSession(session, opts = {}) {
           addVariant(slot, v);
           slot.rotateEvery = every;     // hier entscheidet die Auswahl, nicht der Standard
           id = v.id;
-          picked = store.makeLoggedExercise(v);
+          picked = store.makeLoggedExercise(v, session.form);
         }
         if (act === "forever") promoteVariant(rt, si, id);
         else if (!rotating) slot.rotateEvery = DEFAULT_ROTATE;
@@ -1208,6 +1261,16 @@ function openSession(session, opts = {}) {
       session.tags = session.tags ?? [];
       session.tags = session.tags.includes(tag) ? session.tags.filter((x) => x !== tag) : [...session.tags, tag];
       touch(); t.classList.toggle("on"); return;
+    }
+    if (act === "form") {
+      if (t.dataset.form === (session.form ?? "top")) return;
+      const oldTags = session.tags;
+      const undo = store.applyForm(session, t.dataset.form);
+      session.tags = (session.tags ?? []).filter((x) => x !== TOP_TAG);
+      if (session.form === "top") session.tags.push(TOP_TAG);
+      touch(); refresh();
+      toast(`${FORMS[session.form].label} – offene Übungen angepasst`, () => { undo(); session.tags = oldTags; touch(); refresh(); });
+      return;
     }
     if (act === "note-toggle") { formOpen = !formOpen; t.closest(".dayform").classList.toggle("open", formOpen); return; }
     if (act === "add-ex") {
@@ -1361,7 +1424,7 @@ function pickExercise(session, title, slot = null) {
       { onClose: () => resolve(result) });
     sh.el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-ex]");
-      if (b) { result = store.makeLoggedExercise(store.exercise(b.dataset.ex)); sh.close(); return; }
+      if (b) { result = store.makeLoggedExercise(store.exercise(b.dataset.ex), session.form); sh.close(); return; }
       const idea = e.target.closest("[data-idea]");
       if (idea) { result = store.makeAdhocExercise(idea.dataset.idea); sh.close(); return; }
       if (e.target.closest("[data-add-new]")) {
@@ -1472,13 +1535,17 @@ function restBarHtml() {
 // Tagesform: Schnell-Chips + freie Notiz. Für die spätere (externe) KI-Auswertung
 // landen beide im Backup (session.tags / session.note).
 const DAY_TAGS = ["😴 Schlecht geschlafen", "🥱 Müde", "💪 Top fit", "🤕 Schmerzen", "⏱ Wenig Zeit", "🍽 Wenig gegessen", "🤒 Angeschlagen"];
-function dayformHtml(session, open = false) {
+// withForm: Tagesform änderbar (nur im laufenden Training, passt die Vorgaben an).
+function dayformHtml(session, open = false, withForm = false) {
   const tags = session.tags ?? [];
-  const summary = [...tags, session.note?.trim()].filter(Boolean).join(" · ");
+  const form = session.form && session.form !== "top" ? FORMS[session.form]?.label : "";
+  const summary = [form, ...tags, session.note?.trim()].filter(Boolean).join(" · ");
   return `<div class="dayform ${open ? "open" : ""}">
     <button class="dayform-head" data-act="note-toggle"><span>📝 Tagesform</span>
       <span class="dayform-sum">${summary ? esc(summary) : "Wie fühlst du dich heute?"}</span></button>
     <div class="dayform-body">
+      ${withForm ? `<div class="seg" style="margin-bottom:10px">${Object.entries(FORMS).map(([k, f]) =>
+        `<button class="seg-btn ${(session.form ?? "top") === k ? "on" : ""}" data-act="form" data-form="${k}">${f.label}</button>`).join("")}</div>` : ""}
       <div class="chips">${DAY_TAGS.map((t) =>
         `<button class="chip ${tags.includes(t) ? "on" : ""}" data-act="tag" data-tag="${esc(t)}">${esc(t)}</button>`).join("")}</div>
       <textarea class="ex-note-input" rows="2" placeholder="Notiz, z. B. Schulter zwickt, Gym voll …" data-field="snote">${esc(session.note ?? "")}</textarea>
@@ -1496,7 +1563,15 @@ function routineOf(exerciseId) {
 function sessionPlan(session, ei) {
   const rtEx = store.exercise(session.exercises[ei]?.exerciseId);
   if (!rtEx) return "";
-  let html = planLine(store.plan(rtEx));
+  const logged = session.exercises[ei], p = store.plan(rtEx);
+  let html = planLine(p);
+  if (logged.light) {
+    const now = topWorkingWeight(store.makeLoggedExercise(rtEx, "low").sets);
+    html = p.to > now ? `<b>🥱 Heute leichter: ${fmtWeight(now)} statt ${fmtWeight(p.to)}</b> · Minimum, mehr ist gut`
+      : "<b>🥱 Heute 2 Wdh weniger</b> · Minimum, mehr ist gut";
+  } else if (session.form === "ok" && p.kind === "reps") {
+    html = "→ Mindestens wie letztes Mal · jede Wdh mehr zählt";
+  }
   const slot = routineOf(rtEx.id).exercises.find((x) => variantsOf(x).includes(rtEx));
   const rot = rotationState(slot, store.sessions);
   if (rot.every && rot.active === rtEx) {
@@ -1578,7 +1653,7 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
       </div>`;
   }).join("");
 
-  return dayformHtml(session, formOpen) + exHtml +
+  return dayformHtml(session, formOpen, !edit) + exHtml +
     `<div style="margin-top:16px"><button class="btn btn-block btn-ghost" data-act="add-ex">＋ Übung hinzufügen</button></div>`;
 }
 
@@ -1591,11 +1666,11 @@ function openSessionDetail(id) {
     dur !== null ? `${dur} min` : "",
     `Volumen ${Math.round(sessionVolume(s))} kg`,
   ].filter(Boolean).join(" · ");
-  const form = [...(s.tags ?? []), s.note?.trim()].filter(Boolean);
+  const form = [s.form && s.form !== "top" ? FORMS[s.form]?.label : "", ...(s.tags ?? []), s.note?.trim()].filter(Boolean);
   const body = `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
     (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">📝 ${esc(form.join(" · "))}</div></div>` : "") +
     s.exercises.map((ex) => `
-    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${ex.deload ? " · Deload" : ""}</div>
+    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${ex.deload ? " · Deload" : ""}${ex.light && ex.sets.length ? " · leichter Tag" : ""}</div>
     ${ex.sets.length ? `<div class="card">${ex.sets.map((set) => `
       <div class="setrow">
         <span class="check ${set.completed ? "on" : ""}" style="cursor:default">${set.completed ? "✓" : ""}</span>
