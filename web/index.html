@@ -46,7 +46,21 @@
   <script type="module" src="./app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+      const sw = navigator.serviceWorker;
+      window.addEventListener("load", () => sw.register("./sw.js", { updateViaCache: "none" }).catch(() => {}));
+      // iOS lässt die App oft tagelang offen: beim Zurückkehren nach Updates suchen.
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") sw.getRegistration().then((r) => r && r.update()).catch(() => {});
+      });
+      // Neue Version übernommen → neu laden, aber nie in ein offenes Training hinein.
+      let reloadDue = false;
+      const reloadIfIdle = () => {
+        if (reloadDue && !document.querySelector(".modal, .sheet-wrap")) { reloadDue = false; location.reload(); }
+      };
+      if (sw.controller) {
+        sw.addEventListener("controllerchange", () => { reloadDue = true; reloadIfIdle(); });
+        setInterval(reloadIfIdle, 2000);
+      }
     }
   </script>
 </body>
