@@ -627,6 +627,8 @@ function syncStatusText() {
 }
 
 function dataCardHtml() {
+  // Kommt asynchron, die Karte steht dann schon im Dokument.
+  appVersion().then((v) => { const el = document.querySelector("#app-version"); if (el) el.textContent = `Installiert: ${v}`; });
   return `
     <div class="section-title">Einstellungen</div>
     <div class="card">
@@ -645,6 +647,9 @@ function dataCardHtml() {
       <button class="row" data-action="import"><span class="grow">
         <h3 style="font-size:15px">⬆ Backup importieren</h3>
         <div class="sub2">Ersetzt die aktuellen Daten durch ein Backup</div></span></button>
+      <button class="row" data-action="update"><span class="grow">
+        <h3 style="font-size:15px">↻ Nach Update suchen</h3>
+        <div class="sub2" id="app-version"></div></span></button>
     </div>`;
 }
 
@@ -653,6 +658,24 @@ function rerenderDashboard() {
   const y = screen.scrollTop;
   renderDashboard();
   screen.scrollTop = y;
+}
+
+// ---------- App-Version ----------
+async function appVersion() {
+  try {
+    const keys = (await caches.keys()).filter((k) => k.startsWith("ironjournal-"));
+    return keys.map((k) => k.slice("ironjournal-".length)).sort((a, b) => +b.slice(1) - +a.slice(1))[0] ?? "unbekannt";
+  } catch { return "unbekannt"; }
+}
+
+// Lädt nach einem gefundenen Update von selbst neu (siehe index.html).
+async function checkUpdate() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) throw new Error("kein Service Worker");
+    await reg.update();
+    toast(reg.installing || reg.waiting ? "Update wird geladen …" : "Du hast die neueste Version");
+  } catch { toast("Update-Suche nicht möglich – bist du online?"); }
 }
 
 // ---------- Backup ----------
@@ -820,6 +843,7 @@ screen.addEventListener("click", (e) => {
   else if (a === "progress") openProgress(b.dataset.r, b.dataset.e);
   else if (a === "export") doExport();
   else if (a === "import") doImport();
+  else if (a === "update") checkUpdate();
 });
 
 // ---------- Modal-Grundgerüst ----------

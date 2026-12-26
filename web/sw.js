@@ -2,7 +2,7 @@
 // WICHTIG: Bei jeder Änderung an app.js/model.js/styles.css/index.html die
 // Version hochzählen, sonst liefert die installierte PWA die alten Dateien
 // (Assets sind cache-first).
-const CACHE = "ironjournal-v20";
+const CACHE = "ironjournal-v21";
 const ASSETS = [
   "./", "./index.html", "./styles.css", "./app.js", "./model.js", "./sync.js",
   "./manifest.webmanifest",
@@ -10,7 +10,10 @@ const ASSETS = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: "reload" umgeht den HTTP-Cache (GitHub Pages: 10 min). Sonst können
+  // alte Dateien dauerhaft im Cache der neuen Version landen.
+  const fresh = ASSETS.map((url) => new Request(url, { cache: "reload" }));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(fresh)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
