@@ -2,7 +2,7 @@
 // Ausführen:  node web/test.mjs
 import {
   Store, routine, exercise, setTarget,
-  exerciseVolume, exerciseTopWeight, epley1RM, best1RM, progressSignal,
+  exerciseVolume, sessionVolume, exerciseTopWeight, epley1RM, best1RM, progressSignal,
   bestWorkingSet, warmupTargets, roundToStep, topWorkingWeight,
   linearTrend, weeklyVolumes, rangeStart, trainingHeatmap, personalRecords,
   workoutStats, WORKOUT_METRICS, sessionStrengthIndex, fmtVolume, fmtMetric, uid,
@@ -788,6 +788,58 @@ const DAY = 86400000;
   eq(s.routines[0].exercises.length, 0, "letzte Variante entfernt die ganze Übung");
   eqs(variantSuggestions(a).includes("Brustpresse"), false, "Vorschläge ohne die Übung selbst");
   eq(variantSuggestions(iso).length, 0, "keine Vorschläge für Isolationsübungen");
+}
+
+// ---------- Seilzug: 1 oder 2 Rollen ----------
+{
+  const DAY = 86400000;
+  const r = routine("Push", [exercise("Trizeps", [setTarget(8, 10), setTarget(8, 10)], 2.5)]);
+  const s = freshStore([r]);
+  logSession(s, r, 1 * DAY, [[8, 10, true], [8, 10, true]]);
+  const l0 = s.makeSession(r).exercises[0];
+  eqs(l0.pulleys, undefined, "ohne Angabe keine Rollenzahl");
+
+  // Erste Angabe beschriftet nur
+  const undoFirst = s.setPulleys(l0, 1);
+  eq(l0.sets[0].weight, 10, "erste Angabe ändert keine Gewichte");
+  eq(s.sessions[0].exercises[0].pulleys, 1, "bisheriger Verlauf bekommt die Angabe");
+  undoFirst();
+  eqs(ex0(s).pulleys, undefined, "rückgängig: Übung ohne Angabe");
+  eqs(s.sessions[0].exercises[0].pulleys, undefined, "rückgängig: Verlauf ohne Angabe");
+  s.setPulleys(l0, 1);
+
+  // Wechsel auf 2 Rollen: gleiche echte Last = doppeltes Gewicht am Gerät
+  const ses = s.makeSession(r), l = ses.exercises[0];
+  ses.date = new Date(2 * DAY).toISOString();
+  l.sets[0].completed = true;
+  const undo = s.setPulleys(l, 2);
+  eq(l.sets[0].weight, 10, "abgehakter Satz bleibt wie eingetragen");
+  eq(l.sets[1].weight, 20, "offener Satz verdoppelt");
+  eq(ex0(s).targets[0].weight, 20, "Vorgabe umgerechnet");
+  undo();
+  eq(l.sets[1].weight, 10, "Wechsel rückgängig");
+  eq(ex0(s).pulleys, 1, "Rollenzahl rückgängig");
+  eq(ex0(s).targets[0].weight, 10, "Vorgabe rückgängig");
+  s.setPulleys(l, 2);
+  l.sets = [[9, 20], [9, 20]].map(([reps, weight]) => ({ id: "x", reps, weight, isWarmup: false, completed: true }));
+  eq(sessionSummary(s, ses).volume, 180, "Zusammenfassung zählt die halbe Last");
+  eq(sessionSummary(s, ses).prs[0].prev, 20 * (1 + 8 / 30), "Bestwert-Vergleich in gleicher Einheit");
+  s.saveSession(ses);
+  eq(sessionVolume(ses), 180, "Volumen zählt bei 2 Rollen die Hälfte");
+  eq(sessionStrengthIndex(ses), 13, "Kraft-Index rechnet mit der echten Last");
+  eq(s.history(ex0(s).id)[0].logged.sets[0].weight, 20, "alter Verlauf umgerechnet");
+  eq(s.history(ex0(s).id)[0].raw.sets[0].weight, 10, "Original bleibt erhalten");
+  eqs(s.progressionStatus(ex0(s)).kind, "progressing", "Rollenwechsel ist kein Gerätewechsel, +1 Wdh zählt");
+
+  // Zurück auf 1 Rolle: krumme Werte auf den Gewichtsschritt runden
+  logSession(s, r, 3 * DAY, [[9, 17.5, true], [9, 17.5, true]]);
+  s.setPulleys(s.makeSession(r).exercises[0], 1);
+  const next = s.makeSession(r).exercises[0];
+  eq(next.pulleys, 1, "Rollenzahl wird gemerkt");
+  eq(next.sets[0].weight % 2.5, 0, "Vorbefüllung auf einstellbares Gewicht gerundet");
+  const s2 = freshStore([]);
+  s2.importData(s.exportData());
+  eq(s2.sessions.find((x) => x.id === ses.id).exercises[0].pulleys, 2, "Rollenzahl übersteht das Backup");
 }
 
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);
