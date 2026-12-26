@@ -32,8 +32,27 @@ export function routine(name, exercises = []) {
 
 // MARK: - Abgeleitete Werte
 
+/// Arbeitssätze für Steigerung, Bestwerte und Satzvorgaben – ohne Aufwärm- und
+/// Dropsätze: Ein Dropsatz (isDrop) folgt ohne Pause mit weniger Gewicht auf
+/// einen Arbeitssatz und sagt nichts über die Kraft im frischen Zustand.
 export function workingSets(sets) {
+  return sets.filter((s) => !s.isWarmup && !s.isDrop);
+}
+
+/// Alle Sätze, die als Trainingsarbeit zählen (Volumen, Satzzahl, offene Sätze):
+/// Arbeitssätze plus Dropsätze.
+export function countedSets(sets) {
   return sets.filter((s) => !s.isWarmup);
+}
+
+/// Kann dieser Satz ein Dropsatz sein? Nur nach einem Arbeitssatz.
+export function canBeDrop(sets, i) {
+  return !sets[i].isWarmup && workingSets(sets.slice(0, i)).length > 0;
+}
+
+/// Dropsätze ohne Arbeitssatz davor (z. B. nach dem Löschen) werden normal.
+export function fixOrphanDrops(sets) {
+  sets.forEach((s, i) => { if (s.isDrop && !canBeDrop(sets, i)) delete s.isDrop; });
 }
 
 // Seilzug: Bei 2 Rollen (lose Rolle) kommt nur die Hälfte des eingestellten
@@ -58,7 +77,7 @@ export function convertPulleys(logged, pulleys) {
 }
 
 export function exerciseVolume(loggedExercise) {
-  return workingSets(loggedExercise.sets)
+  return countedSets(loggedExercise.sets)
     .reduce((sum, s) => sum + s.reps * effectiveWeight(s.weight, loggedExercise), 0);
 }
 
@@ -141,7 +160,7 @@ export function warmupTargets(workingWeight, opts = {}) {
 
 /// Schwerstes Arbeitssatz-Gewicht (ohne Aufwärmsätze) – Basis für die Rampe.
 export function topWorkingWeight(sets) {
-  const w = sets.filter((s) => !s.isWarmup).map((s) => s.weight);
+  const w = workingSets(sets).map((s) => s.weight);
   return w.length ? Math.max(...w) : 0;
 }
 
@@ -575,12 +594,12 @@ export function weekGoalStatus(sessions, goal = 3, now = new Date()) {
 export function sessionSummary(store, session, now = new Date()) {
   const start = new Date(session.date);
   const end = session.endDate ? new Date(session.endDate) : now;
-  const done = (e) => workingSets(e.sets).filter((s) => s.completed);
+  const done = (e) => countedSets(e.sets).filter((s) => s.completed);
   const vol = session.exercises.reduce((sum, e) =>
     sum + exerciseVolume({ ...e, sets: done(e) }), 0);
   const setsDone = session.exercises.reduce((n, e) => n + done(e).length, 0);
   const setsOpen = session.exercises.reduce((n, e) =>
-    n + workingSets(e.sets).filter((s) => !s.completed).length, 0);
+    n + countedSets(e.sets).filter((s) => !s.completed).length, 0);
 
   const prev = store.sessions
     .filter((s) => s.id !== session.id && s.routineId === session.routineId &&
@@ -616,6 +635,7 @@ export function resolveOpenSets(session, mode) {
   for (const e of session.exercises) {
     if (mode === "drop") e.sets = e.sets.filter((s) => s.isWarmup || s.completed);
     else for (const s of e.sets) if (!s.isWarmup) s.completed = true;
+    fixOrphanDrops(e.sets);
   }
 }
 
@@ -783,7 +803,7 @@ export class Store {
         id: uid(), reps: t.reps, weight: t.weight, isWarmup: t.isWarmup, completed: false,
       }));
     }
-    const sets = p.last.sets.map((s) => ({ reps: s.reps, weight: s.weight, isWarmup: s.isWarmup }));
+    const sets = p.last.sets.map((s) => ({ reps: s.reps, weight: s.weight, isWarmup: s.isWarmup, isDrop: s.isDrop }));
     // Wurden letztes Mal Sätze ausgelassen (offene Sätze verworfen), fällt die
     // Satzzahl nicht unter deine übliche – das Maximum der letzten 3 Einheiten
     // (bei weniger als 2 Einheiten mindestens die Vorgabe). Fehlende Sätze
@@ -792,7 +812,7 @@ export class Store {
     let want = Math.max(0, ...recent.map((e) => workingSets(e.logged.sets).length));
     if (recent.length < 2) want = Math.max(want, ex.targets.filter((t) => !t.isWarmup).length);
     if (p.last.converted) for (const s of sets) s.weight = roundToStep(s.weight, p.step || 2.5);
-    const work = sets.filter((s) => !s.isWarmup);
+    const work = workingSets(sets);
     for (let i = work.length; i < want; i++)
       sets.push({ reps: p.range.min, weight: work.at(-1)?.weight ?? 0, isWarmup: false });
 
@@ -800,14 +820,18 @@ export class Store {
     const step = p.step || 2.5;
     return sets.map((s) => {
       let { reps, weight } = s;
-      if (!s.isWarmup) {
+      if (s.isDrop) {
+        // Dropsatz wie letztes Mal; ändert sich das Arbeitsgewicht, zieht er im
+        // gleichen Verhältnis mit.
+        if (p.from > 0 && p.to !== p.from) weight = roundToStep(weight * p.to / p.from, step);
+      } else if (!s.isWarmup) {
         if (p.kind === "up") { weight += p.step; reps = min; }
         else if (p.kind === "down") { weight = Math.max(0, weight - p.step); reps = min; }
         else if (p.kind === "deload") weight = roundToStep(weight * DELOAD_FACTOR, step);
         else if (p.kind === "manual") weight = p.to;
         else if (p.kind === "reps") reps = p.bodyweight ? reps + 1 : Math.min(reps + 1, max);
       }
-      return { id: uid(), reps, weight, isWarmup: s.isWarmup, completed: false };
+      return { id: uid(), reps, weight, isWarmup: s.isWarmup, ...(s.isDrop && { isDrop: true }), completed: false };
     });
   }
 

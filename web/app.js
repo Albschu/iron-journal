@@ -1,7 +1,7 @@
 import {
   Store, routine as mkRoutine, exercise as mkExercise, setTarget as mkTarget,
   exerciseVolume, effectiveWeight, pulleysOf, exerciseTopWeight, sessionVolume, sessionCompletedSetCount,
-  topTargetWeight, workingSets, best1RM, linearTrend,
+  topTargetWeight, workingSets, countedSets, canBeDrop, fixOrphanDrops, best1RM, linearTrend,
   warmupTargets, topWorkingWeight,
   rangeStart, trainingHeatmap, personalRecords,
   workoutStats, WORKOUT_METRICS, repRange,
@@ -942,7 +942,7 @@ function openSession(session, opts = {}) {
     const el = body.querySelector("#sess-stats");
     if (!el) return;
     const secs = Math.max(0, Math.floor((Date.now() - new Date(session.date)) / 1000));
-    const total = session.exercises.reduce((n, e) => n + workingSets(e.sets).length, 0);
+    const total = session.exercises.reduce((n, e) => n + countedSets(e.sets).length, 0);
     const done = sessionCompletedSetCount(session);
     // Nur tatsächlich abgehakte Arbeitssätze zählen – nicht das geplante Volumen.
     const doneVol = session.exercises.reduce((sum, e) =>
@@ -1079,10 +1079,12 @@ function openSession(session, opts = {}) {
     const rtEx = store.exercise(ex.exerciseId);
     openNumpad({
       title: ex.name,
-      sub: set.isWarmup ? "Aufwärmsatz" : `Satz ${workingSets(ex.sets).indexOf(set) + 1}`,
+      sub: set.isWarmup ? "Aufwärmsatz" : `Satz ${countedSets(ex.sets).indexOf(set) + 1}`,
+      drop: canBeDrop(ex.sets, si) ? !!set.isDrop : null,
       reps: set.reps, weight: set.weight,
       step: rtEx?.increment > 0 ? rtEx.increment : 2.5,
-      onSave: (reps, weight, check) => {
+      onSave: (reps, weight, check, drop) => {
+        if (drop) set.isDrop = true; else delete set.isDrop;
         // Erstes Gewicht einer neuen Übung gleich für die übrigen offenen Sätze übernehmen.
         if (!set.isWarmup && !set.weight && weight > 0)
           for (const s of workingSets(ex.sets)) if (!s.completed && !s.weight) s.weight = weight;
@@ -1090,13 +1092,16 @@ function openSession(session, opts = {}) {
         const wasDone = set.completed;
         if (check) set.completed = true;
         touch(); refresh();
-        if (check && !wasDone) afterCheck(ex);
+        if (check && !wasDone) afterCheck(ex, set);
       },
     });
   }
 
-  function afterCheck(ex) {
-    if (!edit) startRest(restSeconds(ex.name));
+  function afterCheck(ex, set) {
+    // Folgt direkt ein offener Dropsatz, geht es ohne Pause weiter.
+    const next = ex.sets[ex.sets.indexOf(set) + 1];
+    if (next?.isDrop && !next.completed) stopRest();
+    else if (!edit) startRest(restSeconds(ex.name));
     scrollToCurrent();
   }
 
@@ -1218,7 +1223,7 @@ function openSession(session, opts = {}) {
       const s = ex.sets[+t.dataset.set];
       s.completed = !s.completed;
       touch(); refresh();
-      if (s.completed) afterCheck(ex);
+      if (s.completed) afterCheck(ex, s);
     } else if (act === "edit-set") {
       editSet(ei, +t.dataset.set);
     } else if (act === "ex-menu") {
@@ -1227,7 +1232,7 @@ function openSession(session, opts = {}) {
       ex.sets = ex.skippedSets ?? []; delete ex.skippedSets; delete ex.skipped;
       touch(); refresh();
     } else if (act === "add-set") {
-      const base = [...ex.sets].reverse().find((s) => !s.isWarmup);
+      const base = workingSets(ex.sets).at(-1);
       ex.sets.push({ id: crypto.randomUUID(), reps: base?.reps ?? 8, weight: base?.weight ?? 0, isWarmup: false, completed: false });
       touch(); refresh();
     } else if (act === "warmups-live") {
@@ -1239,9 +1244,15 @@ function openSession(session, opts = {}) {
       touch(); refresh();
     } else if (act === "del-set-live") {
       const si = +t.dataset.set;
+      const drops = ex.sets.filter((s) => s.isDrop);
       const [removed] = ex.sets.splice(si, 1);
+      fixOrphanDrops(ex.sets);
       touch(); refresh();
-      toast("Satz gelöscht", () => { ex.sets.splice(si, 0, removed); touch(); refresh(); });
+      toast("Satz gelöscht", () => {
+        ex.sets.splice(si, 0, removed);
+        for (const s of drops) s.isDrop = true;
+        touch(); refresh();
+      });
     }
   });
 
@@ -1259,7 +1270,8 @@ function finalizeSession(session) {
 // ---------- Großer Ziffernblock für Wdh × kg ----------
 // „Abhaken = fertig“: Werte sind vorbefüllt; nur bei Abweichung antippen.
 // Erste Eingabe ersetzt den Wert (wie Markieren + Überschreiben).
-function openNumpad({ title, sub, reps, weight, step, onSave }) {
+// drop: true/false = Dropsatz-Schalter zeigen, null = für diesen Satz nicht möglich.
+function openNumpad({ title, sub, reps, weight, step, drop = null, onSave }) {
   const val = { reps: String(reps), weight: String(weight).replace(".", ",") };
   let field = "weight";
   let fresh = true;
@@ -1274,6 +1286,7 @@ function openNumpad({ title, sub, reps, weight, step, onSave }) {
       <button class="np-step" data-step="-1">−<span data-sl></span></button>
       <button class="np-step" data-step="1">+<span data-sl></span></button>
     </div>
+    ${drop === null ? "" : `<div style="margin:0 0 10px"><button class="chip ${drop ? "on" : ""}" data-drop aria-pressed="${drop}">↘ Dropsatz (ohne Pause, weniger Gewicht)</button></div>`}
     <div class="np-keys">${["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "⌫"]
       .map((k) => `<button class="np-key" data-k="${k}">${k}</button>`).join("")}</div>
     <div class="np-actions">
@@ -1291,6 +1304,8 @@ function openNumpad({ title, sub, reps, weight, step, onSave }) {
   };
   paint();
   el.addEventListener("click", (e) => {
+    const dr = e.target.closest("[data-drop]");
+    if (dr) { drop = !drop; dr.classList.toggle("on", drop); dr.setAttribute("aria-pressed", drop); return; }
     const f = e.target.closest("[data-f]");
     if (f) { field = f.dataset.f; fresh = true; paint(); return; }
     const st = e.target.closest("[data-step]");
@@ -1313,7 +1328,7 @@ function openNumpad({ title, sub, reps, weight, step, onSave }) {
     const ok = e.target.closest("[data-ok]");
     if (ok) {
       sh.close();
-      onSave(Math.round(num(val.reps)), num(val.weight), ok.dataset.ok === "1");
+      onSave(Math.round(num(val.reps)), num(val.weight), ok.dataset.ok === "1", drop === true);
     }
   });
 }
@@ -1377,7 +1392,7 @@ function openSummary(session, onSaved) {
     const s = sessionSummary(store, session);
     const vol = openMode === "complete" && s.setsOpen
       ? s.volume + session.exercises.reduce((n, e) =>
-          n + workingSets(e.sets).filter((x) => !x.completed).reduce((m, x) => m + x.reps * effectiveWeight(x.weight, e), 0), 0)
+          n + countedSets(e.sets).filter((x) => !x.completed).reduce((m, x) => m + x.reps * effectiveWeight(x.weight, e), 0), 0)
       : s.volume;
     const sets = s.setsDone + (openMode === "complete" ? s.setsOpen : 0);
     let html = `<div class="sum-hero">
@@ -1492,6 +1507,17 @@ function sessionPlan(session, ei) {
   return html;
 }
 
+// Kennzeichnung vor den Satzwerten.
+function setTag(s) {
+  if (s.isDrop) return `<span class="warm-tag drop-tag">↘ Dropsatz</span>`;
+  return `<span class="warm-tag">${s.isWarmup ? "Aufwärmen" : ""}</span>`;
+}
+
+// Sätze in einer Zeile, Dropsätze mit Pfeil: „8×20  ↘6×12,5“.
+function setsTxt(sets) {
+  return countedSets(sets).map((s) => `${s.isDrop ? "↘" : ""}${s.reps}×${fmtWeightShort(s.weight)}`).join("  ");
+}
+
 function pulleyTxt(ex) {
   return pulleysOf(ex) === 2 ? "2 Rollen" : "1 Rolle";
 }
@@ -1522,14 +1548,13 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
         <button class="btn-text" data-act="unskip" data-ex="${ei}">Rückgängig</button></div>`;
     }
     const last = store.lastSession(ex.exerciseId);
-    const lastTxt = last ? "Zuletzt: " + workingSets(last.logged.sets)
-      .map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ") + (last.logged.converted ? ` (umgerechnet auf ${pulleyTxt(last.logged)})` : "") : "";
+    const lastTxt = last ? "Zuletzt: " + setsTxt(last.logged.sets) + (last.logged.converted ? ` (umgerechnet auf ${pulleyTxt(last.logged)})` : "") : "";
     const sets = ex.sets.map((s, si) => {
       const isCur = cur && cur.ei === ei && cur.si === si;
       return `
       <div class="setrow ${s.completed ? "done" : ""} ${isCur && !edit ? "cur" : ""}">
         <button class="check ${s.completed ? "on" : ""}" data-act="toggle" data-ex="${ei}" data-set="${si}">${s.completed ? "✓" : ""}</button>
-        ${s.isWarmup ? `<span class="warm-tag">Aufwärmen</span>` : `<span class="warm-tag"></span>`}
+        ${setTag(s)}
         <span class="spacer"></span>
         <button class="setval" data-act="edit-set" data-ex="${ei}" data-set="${si}">
           <b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b>${s.weight ? `<span class="unit">kg</span>` : ""}</button>
@@ -1574,7 +1599,7 @@ function openSessionDetail(id) {
     ${ex.sets.length ? `<div class="card">${ex.sets.map((set) => `
       <div class="setrow">
         <span class="check ${set.completed ? "on" : ""}" style="cursor:default">${set.completed ? "✓" : ""}</span>
-        ${set.isWarmup ? `<span class="warm-tag">Aufwärmen</span>` : `<span class="warm-tag"></span>`}
+        ${setTag(set)}
         <span class="spacer"></span>
         <span>${set.reps} × ${fmtWeight(set.weight)}</span>
       </div>`).join("")}</div>` : ""}`).join("") +
@@ -1640,7 +1665,7 @@ function openProgress(routineId, exerciseId) {
       table = `<div class="section-title">Verlauf</div><div class="card tbl">` +
         hist.slice().reverse().map((h) => `<div class="trow">
           <div class="d">${fmtDate(h.date)}</div>
-          <div class="s">${workingSets(h.raw.sets).map((s) => `${s.reps}×${fmtWeightShort(s.weight)}`).join("  ")}${h.raw.pulleys ? ` · ${pulleyTxt(h.raw)}` : ""}</div>
+          <div class="s">${setsTxt(h.raw.sets)}${h.raw.pulleys ? ` · ${pulleyTxt(h.raw)}` : ""}</div>
         </div>`).join("") + `</div>`;
     }
     const st = store.progressionStatus(ex);
