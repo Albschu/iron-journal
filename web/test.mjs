@@ -842,5 +842,38 @@ const DAY = 86400000;
   eq(s2.sessions.find((x) => x.id === ses.id).exercises[0].pulleys, 2, "Rollenzahl übersteht das Backup");
 }
 
+// ---------- Dropsätze ----------
+{
+  const DAY = 86400000;
+  const r = routine("Push", [exercise("Trizeps", [setTarget(8, 20), setTarget(8, 20)], 2.5)]);
+  const s = freshStore([r]);
+  const log = (day, sets) => {
+    const ses = s.makeSession(r);
+    ses.date = new Date(day * DAY).toISOString();
+    ses.exercises[0].sets = sets.map(([reps, weight, isDrop]) => ({ id: "x", reps, weight, isWarmup: false, completed: true, ...(isDrop && { isDrop }) }));
+    s.saveSession(ses);
+    return ses;
+  };
+  const a = log(1, [[12, 20], [12, 20], [5, 10, true]]);
+  eq(sessionVolume(a), 530, "Dropsatz zählt zum Volumen");
+  eq(sessionSummary(s, a).setsDone, 3, "Dropsatz zählt als gemachter Satz");
+  eqs(s.plan(ex0(s)).kind, "up", "wenige Wdh im Dropsatz blockieren die Steigerung nicht");
+  const next = s.makeSession(r).exercises[0].sets;
+  eq(next.length, 3, "Dropsatz wird vorbefüllt, kein Extrasatz");
+  eq(next[0].weight, 22.5, "Arbeitssatz steigt");
+  eqs(next[2].isDrop, true, "Kennzeichnung bleibt");
+  eq(next[2].weight, 12.5, "Dropsatz zieht im Verhältnis mit");
+  eq(next[2].reps, 5, "Wdh des Dropsatzes bleiben");
+  log(2, [[9, 20], [9, 20], [30, 15, true]]);
+  eq(best1RM(s.history(ex0(s).id)[1].logged), 26, "Dropsatz setzt keinen Bestwert");
+
+  // Offene Sätze verwerfen: Dropsatz ohne Arbeitssatz davor wird normal
+  const ses = s.makeSession(r);
+  ses.exercises[0].sets.forEach((x) => { x.completed = !!x.isDrop; });
+  resolveOpenSets(ses, "drop");
+  eq(ses.exercises[0].sets.length, 1, "nur der gemachte Satz bleibt");
+  eqs(ses.exercises[0].sets[0].isDrop, undefined, "verwaister Dropsatz wird Arbeitssatz");
+}
+
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);
 process.exit(fail ? 1 : 0);
