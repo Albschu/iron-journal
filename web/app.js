@@ -1075,11 +1075,12 @@ function toast(msg, undo) {
 function openSession(session, opts = {}) {
   const { resumed = false, edit = false } = opts;
   let formOpen = edit;        // Tagesform-Karte auf-/zugeklappt (übersteht Re-Render)
+  let superInfo = false;      // Hinweise im Superset auf-/zugeklappt
   let restInterval = null;
   let statsInterval = null;
 
   const view = () => (edit ? editStripHtml(session) : statsStripHtml(session)) +
-    sessionBody(session, { edit, formOpen }) + (edit ? "" : restBarHtml());
+    sessionBody(session, { edit, formOpen, superInfo }) + (edit ? "" : restBarHtml());
 
   const modal = openModal(edit ? `${session.routineName} bearbeiten` : session.routineName, view(), {
     doneLabel: edit ? "Sichern" : "Fertig",
@@ -1263,6 +1264,8 @@ function openSession(session, opts = {}) {
       drop: canBeDrop(ex.sets, si) ? !!set.isDrop : null,
       reps: set.reps, weight: set.weight,
       step: rtEx?.increment > 0 ? rtEx.increment : 2.5,
+      // In der Superset-Tabelle ist kein Platz für ✕ je Satz.
+      onDelete: supersetOf(session.exercises, ex).length > 1 ? () => deleteSet(ex, set) : null,
       onSave: (reps, weight, check, drop) => {
         if (drop) set.isDrop = true; else delete set.isDrop;
         // Erstes Gewicht einer neuen Übung gleich für die übrigen offenen Sätze übernehmen.
@@ -1274,6 +1277,19 @@ function openSession(session, opts = {}) {
         touch(); refresh();
         if (check && !wasDone) afterCheck(ex, set);
       },
+    });
+  }
+
+  function deleteSet(ex, set) {
+    const si = ex.sets.indexOf(set);
+    const drops = ex.sets.filter((s) => s.isDrop);
+    ex.sets.splice(si, 1);
+    fixOrphanDrops(ex.sets);
+    touch(); refresh();
+    toast("Satz gelöscht", () => {
+      ex.sets.splice(si, 0, set);
+      for (const s of drops) s.isDrop = true;
+      touch(); refresh();
     });
   }
 
@@ -1466,6 +1482,7 @@ function openSession(session, opts = {}) {
       if (picked) { session.exercises.push(picked); touch(); refresh(); }
       return;
     }
+    if (act === "super-info") { superInfo = !superInfo; refresh(); return; }
     const ei = +t.dataset.ex;
     const ex = session.exercises[ei];
     if (act === "pulleys") {
@@ -1504,16 +1521,7 @@ function openSession(session, opts = {}) {
       if (!any) { alert("Für Körpergewichtsübungen (0 kg) gibt es keine prozentualen Aufwärmsätze."); return; }
       touch(); refresh();
     } else if (act === "del-set-live") {
-      const si = +t.dataset.set;
-      const drops = ex.sets.filter((s) => s.isDrop);
-      const [removed] = ex.sets.splice(si, 1);
-      fixOrphanDrops(ex.sets);
-      touch(); refresh();
-      toast("Satz gelöscht", () => {
-        ex.sets.splice(si, 0, removed);
-        for (const s of drops) s.isDrop = true;
-        touch(); refresh();
-      });
+      deleteSet(ex, ex.sets[+t.dataset.set]);
     }
   });
 
@@ -1532,7 +1540,7 @@ function finalizeSession(session) {
 // „Abhaken = fertig“: Werte sind vorbefüllt; nur bei Abweichung antippen.
 // Erste Eingabe ersetzt den Wert (wie Markieren + Überschreiben).
 // drop: true/false = Dropsatz-Schalter zeigen, null = für diesen Satz nicht möglich.
-function openNumpad({ title, sub, reps, weight, step, drop = null, onSave }) {
+function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDelete = null }) {
   const val = { reps: String(reps), weight: String(weight).replace(".", ",") };
   let field = "weight";
   let fresh = true;
@@ -1553,7 +1561,8 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave }) {
     <div class="np-actions">
       <button class="btn btn-ghost" data-ok="0">Übernehmen</button>
       <button class="btn btn-tint" data-ok="1">✓ Abhaken</button>
-    </div>`);
+    </div>
+    ${onDelete ? `<button class="btn btn-block btn-text btn-danger" data-del>Satz löschen</button>` : ""}`);
   const el = sh.el;
   const paint = () => {
     el.querySelector('[data-v="reps"]').textContent = val.reps || "0";
@@ -1565,6 +1574,7 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave }) {
   };
   paint();
   el.addEventListener("click", (e) => {
+    if (e.target.closest("[data-del]")) { sh.close(); onDelete(); return; }
     const dr = e.target.closest("[data-drop]");
     if (dr) { drop = !drop; dr.classList.toggle("on", drop); dr.setAttribute("aria-pressed", drop); return; }
     const f = e.target.closest("[data-f]");
@@ -1813,7 +1823,7 @@ function pulleyChip(ex, ei, edit) {
   return `<div style="margin:0 16px 8px"><button class="chip ${ex.pulleys ? "on" : ""}" data-act="pulleys" data-ex="${ei}">◎ ${txt}</button></div>`;
 }
 
-function sessionBody(session, { edit = false, formOpen = false } = {}) {
+function sessionBody(session, { edit = false, formOpen = false, superInfo = false } = {}) {
   // Erster offener Satz im Ablauf (Supersets im Wechsel) = „jetzt dran“.
   const blocks = sessionBlocks(session.exercises);
   const cur = edit ? null : blocks.flatMap((b) => b.rows).find((r) => !r.set.completed);
@@ -1840,29 +1850,51 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
       ${lastTxt && !edit ? `<div class="sub2" style="margin:-2px 16px 6px;color:var(--faint)">${esc(lastTxt)}</div>` : ""}`;
   };
 
-  const rowHtml = ({ ex, set: s }, isSuper) => {
+  const rowHtml = ({ ex, set: s }) => {
     const ei = session.exercises.indexOf(ex), si = ex.sets.indexOf(s);
     return `
       <div class="setrow ${s.completed ? "done" : ""} ${cur?.set === s ? "cur" : ""}">
         <button class="check ${s.completed ? "on" : ""}" data-act="toggle" data-ex="${ei}" data-set="${si}">${s.completed ? "✓" : ""}</button>
-        ${isSuper ? `<span class="super-name"><b>${esc(ex.name)}</b>${s.isWarmup || s.isDrop ? setTag(s) : ""}</span>`
-          : `${setTag(s)}<span class="spacer"></span>`}
+        ${setTag(s)}
+        <span class="spacer"></span>
         <button class="setval" data-act="edit-set" data-ex="${ei}" data-set="${si}">
           <b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b>${s.weight ? `<span class="unit">kg</span>` : ""}</button>
         <button class="del-x" data-act="del-set-live" data-ex="${ei}" data-set="${si}" aria-label="Satz löschen">✕</button>
       </div>`;
   };
 
+  // Superset als Tabelle: je Übung eine Spalte, je Runde eine Zeile.
+  const superHtml = (members, rows) => {
+    const idx = (ex) => session.exercises.indexOf(ex);
+    const cols = members.map((ex) => `<div class="super-col ${cur?.ex === ex ? "on" : ""}"><b>${esc(ex.name)}</b>
+      ${edit ? "" : `<button class="mini-link" data-act="ex-menu" data-ex="${idx(ex)}" aria-label="${esc(ex.name)}: verschieben, tauschen, überspringen">⋯</button>`}</div>`).join("");
+    const cell = ({ ex, set: s }) => {
+      const at = `data-ex="${idx(ex)}" data-set="${ex.sets.indexOf(s)}"`;
+      return `<div class="super-set setrow ${s.completed ? "done" : ""} ${cur?.set === s ? "cur" : ""}">
+        <button class="check ${s.completed ? "on" : ""}" data-act="toggle" ${at} aria-label="${esc(ex.name)} abhaken">${s.completed ? "✓" : ""}</button>
+        <button class="setval" data-act="edit-set" ${at}>${s.isDrop ? "↘ " : ""}<b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b></button></div>`;
+    };
+    const lines = [...new Set(rows.map((r) => r.round))].map((n) => `<div class="super-row">
+      <span class="super-n">${n || "🔥"}</span>${members.map((ex) =>
+        `<div class="super-cell">${rows.filter((r) => r.round === n && r.ex === ex).map(cell).join("")}</div>`).join("")}</div>`).join("");
+    const ei = idx(members[0]);
+    return `<div class="super-l">🔗 Superset</div>
+      <div class="modal-grp super">
+        <div class="super-row super-head"><span class="super-n"></span>${cols}</div>
+        ${lines}
+        <div class="setrow super-foot"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Runde</button>
+          <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">🔥 Aufwärmen</button>
+          ${edit ? "" : `<button class="btn-text" data-act="super-info" aria-expanded="${superInfo}">Hinweise ${superInfo ? "▴" : "▾"}</button>`}</div>
+      </div>${superInfo || edit ? members.map(headHtml).join("") : ""}`;
+  };
+
   const exHtml = blocks.map(({ members, rows }) => {
-    const heads = members.map(headHtml).join("");
-    if (members[0].skipped) return heads;
-    const isSuper = members.length > 1, ei = session.exercises.indexOf(members[0]);
-    const sets = rows.map((r, i) =>
-      (isSuper && r.round !== rows[i - 1]?.round ? `<div class="super-round">${r.round ? `Runde ${r.round}` : "Aufwärmen"}</div>` : "") +
-      rowHtml(r, isSuper)).join("");
-    return `${isSuper ? `<div class="super-l">🔗 Superset · Pause erst nach jeder Runde</div>` : ""}${heads}
-      <div class="modal-grp" style="margin-top:4px">${sets}
-        <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ ${isSuper ? "Runde" : "Satz"} hinzufügen</button>
+    if (members.length > 1) return superHtml(members, rows);
+    if (members[0].skipped) return headHtml(members[0]);
+    const ei = session.exercises.indexOf(members[0]);
+    return `${headHtml(members[0])}
+      <div class="modal-grp" style="margin-top:4px">${rows.map(rowHtml).join("")}
+        <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Satz hinzufügen</button>
           <span class="spacer"></span>
           <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">🔥 Aufwärmen</button></div>
       </div>`;
