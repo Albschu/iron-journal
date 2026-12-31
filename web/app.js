@@ -7,7 +7,7 @@ import {
   workoutStats, WORKOUT_METRICS, repRange,
   variantsOf, rotationState, makeVariant, addVariant, promoteVariant, removeVariant,
   variantSuggestions, DEFAULT_ROTATE,
-  restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
+  restSeconds, nextRoutine, RATING_GOOD, RATING_OK, weekGoalStatus, sessionSummary, resolveOpenSets,
   fmtWeight, fmtWeightShort, fmtDate, fmtMetric,
 } from "./model.js";
 import { createSync } from "./sync.js";
@@ -328,6 +328,79 @@ function renderTraining() {
     </div>`;
 }
 
+// ---------- Urteil: gut / mittel / schlecht ----------
+const LEVELS = {
+  good: { pill: "Gut", title: "Gutes<br>Training." },
+  ok:   { pill: "Mittel", title: "Mittleres<br>Training." },
+  bad:  { pill: "Schlecht", title: "Schlechtes<br>Training." },
+};
+const MARK_TXT = { met: "geschafft", near: "knapp", miss: "nicht geschafft" };
+
+function ratePill(r) {
+  return r ? `<span class="rate-pill ${r.level}">${LEVELS[r.level].pill}</span>` : "";
+}
+
+function listTxt(names, max = 3) {
+  const n = names.length > max ? [...names.slice(0, max - 1), `${names.length - max + 1} weitere`] : names;
+  return n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} und ${n.at(-1)}`;
+}
+
+// Begründung in ein, zwei Sätzen.
+function rateReason(r, session) {
+  const names = (f) => r.exercises.filter(f).map((e) => e.name);
+  const skipped = names((e) => !e.done.length);
+  const under = names((e) => e.done.length && e.marks.includes("miss"));
+  const near = names((e) => e.done.length && !e.marks.includes("miss") && e.marks.includes("near"));
+  const out = [r.score === 100 ? "Alle Sätze wie geplant."
+    : { good: "Fast alles wie geplant.", ok: "Ein Teil lief wie geplant.", bad: "Wenig lief wie geplant." }[r.level]];
+  if (skipped.length) out.push(`Ausgelassen: ${listTxt(skipped)}.`);
+  if (under.length) out.push(`Unter Plan: ${listTxt(under)}.`);
+  if (near.length && !skipped.length && !under.length) out.push(`Nur knapp darunter: ${listTxt(near)}.`);
+  if (session.form === "low") out.push("Gemessen am leichteren Plan für „Nicht fit“.");
+  return out.join(" ");
+}
+
+function rateHero(r, session, label, tap = false) {
+  const inner = `<span class="rh-l">${esc(label)}</span>
+    <span class="rh-t" role="heading" aria-level="1">${LEVELS[r.level].title}</span>
+    <span class="rh-s">${esc(rateReason(r, session))}</span>`;
+  return tap ? `<button class="rate-hero ${r.level}" data-action="session-detail" data-id="${session.id}">${inner}</button>`
+    : `<div class="rate-hero ${r.level}">${inner}</div>`;
+}
+
+// Geplant → gemacht je Übung, ein Kästchen je geplantem Satz.
+function rateList(r, prNames = new Set()) {
+  const rows = r.exercises.map((e) => {
+    const all = [...e.planned.filter((p) => p.weight !== null), ...e.done];
+    const w = new Set(all.map((s) => s.weight));
+    const one = w.size === 1;
+    const txt = (sets) => sets.map((s) => (one || s.weight === null ? s.reps : `${s.reps}×${fmtWeightShort(s.weight)}`)).join(" · ");
+    const p = txt(e.planned), d = e.done.length ? txt(e.done) : "ausgelassen";
+    return `<div class="rl-row"><div class="rl-top"><h3>${esc(e.name)}${prNames.has(e.name) ? ` <span class="rl-pr">★ Bestwert</span>` : ""}</h3>
+        <span class="rl-sq" role="img" aria-label="${e.marks.map((k) => MARK_TXT[k]).join(", ")}">${e.marks.map((k) => `<i class="${k}"></i>`).join("")}</span></div>
+      <div class="rl-sub"><span>${one && all[0].weight ? fmtWeight(all[0].weight) : ""}</span>
+        <span class="rl-v">${p === d ? `<b>${d}</b>${one ? " Wdh" : ""}` : `${p} → <b>${d}</b>`}</span></div></div>`;
+  }).join("");
+  const near = r.near > 0, miss = r.met + r.near < r.total;
+  return `<div class="rl-head"><span>Geplant → gemacht</span><span>${r.met} von ${r.total} Sätzen${near ? `, ${r.near} knapp` : ""}</span></div>${rows}
+    <div class="rl-key"><span><i class="met"></i>geschafft</span>${near ? `<span><i class="near"></i>knapp (1 Wdh fehlt)</span>` : ""}${miss ? `<span><i class="miss"></i>nicht geschafft</span>` : ""}</div>`;
+}
+
+// Was folgt daraus? Nur Gewichtsänderungen sind eine eigene Ansage wert.
+function nextTimeHtml(session) {
+  const up = [], down = [];
+  for (const e of session.exercises) {
+    const ex = store.exercise(e.exerciseId);
+    if (!ex || !workingSets(e.sets).length || e.light || e.deload) continue;
+    const st = store.progressionStatus(ex, session);
+    if (st.kind === "readyToIncrease") up.push(`${e.name} (${fmtWeight(st.suggested)})`);
+    if (st.kind === "tooHeavy") down.push(`${e.name} (${fmtWeight(st.suggested)})`);
+  }
+  const txt = [up.length && `Mehr Gewicht bei ${listTxt(up, 9)}.`, down.length && `Weniger Gewicht bei ${listTxt(down, 9)}.`]
+    .filter(Boolean).join(" ") || "Gewicht halten und mehr Wdh versuchen.";
+  return `<p class="next-time"><span>Nächstes Mal:</span> ${esc(txt)}</p>`;
+}
+
 // ---------- Tab: Verlauf ----------
 function renderVerlauf() {
   const sorted = store.sessions.slice().sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -340,13 +413,14 @@ function renderVerlauf() {
     groups.at(-1).items.push(s);
   }
 
+  const ratings = store.rateSessions();
   const row = (s) => `
     <button class="row" data-action="session-detail" data-id="${s.id}">
       <span class="grow">
         <div style="display:flex;justify-content:space-between"><h3>${esc(s.routineName)}</h3>
           <span class="sub">${fmtDate(s.date)}</span></div>
         <div class="sub2">${plural(sessionCompletedSetCount(s), "Satz", "Sätze")} · Volumen ${Math.round(sessionVolume(s))} kg${s.endDate ? ` · ${fmtDuration((new Date(s.endDate) - new Date(s.date)) / 1000)}` : ""}${(s.note?.trim() || s.tags?.length) ? " · 📝" : ""}</div>
-      </span><span class="chev">›</span>
+      </span>${ratePill(ratings.get(s.id))}<span class="chev">›</span>
     </button>`;
 
   screen.innerHTML = `<h1 class="nav-title">Verlauf</h1>
@@ -389,7 +463,7 @@ function renderSteigerung() {
 
 // ---------- Tab: Dashboard ----------
 // Farbpalette für die Übungs-Linien im Verlaufschart (zyklisch vergeben).
-const SERIES_COLORS = ["#8b9bff", "#3ddc97", "#ffa057", "#b18cff", "#5ad1e6", "#ff7a9c", "#ffd166", "#7cf0c8"];
+const SERIES_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
 const RANGES = [["4 W", 28], ["12 W", 84], ["1 J", 365], ["Alle", 0]];
 // Auswertungsebene: ganze Workout-Arten (Push, Pull …) oder einzelne Übungen.
 const VIEWS = [["Nach Workout", "workout"], ["Nach Übung", "exercise"]];
@@ -541,6 +615,32 @@ function exerciseHeroHtml() {
   return html;
 }
 
+// ---- Urteil zum letzten Training, Bilanz und die letzten Einheiten ----
+function dashTopHtml() {
+  const recent = store.sessions.slice().sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 8);
+  const ratings = store.rateSessions(recent);
+  const last = recent[0], r = ratings.get(last.id);
+  const label = `Zuletzt: ${last.routineName}, ${relDate(last.date)}`;
+  const rated = recent.map((s) => ratings.get(s.id)).filter(Boolean);
+  const goal = weekGoalStatus(store.sessions, store.settings.weekGoal);
+  const top = r ? rateHero(r, last, label, true)
+    : `<div class="rate-hero none"><span class="rh-l">${esc(label)}</span><span class="rh-t" role="heading" aria-level="1">Noch kein<br>Urteil.</span>
+        <span class="rh-s">Zum ersten Mal gemacht, also fehlt der Vergleich. Ab dem nächsten Training gibt es ein Urteil.</span></div>`;
+  return `${top}
+    <div class="bilanz">
+      ${rated.length ? `<div><b>${rated.filter((x) => x.level === "good").length} von ${rated.length}</b><span>Trainings<br>zuletzt gut</span></div>` : ""}
+      <div><b>${goal.thisWeek} von ${goal.goal}</b><span>diese Woche${goal.streak ? `<br>${plural(goal.streak, "Woche", "Wochen")} in Folge` : ""}</span></div>
+    </div>
+    <div class="recent">${recent.slice(0, 5).map((s) => {
+      const x = ratings.get(s.id);
+      return `<button class="row" data-action="session-detail" data-id="${s.id}">
+        <span class="rc-d">${new Date(s.date).toLocaleDateString("de-DE", { weekday: "short", day: "numeric" })}</span>
+        <span class="grow"><h3>${esc(s.routineName)}</h3></span>
+        ${x ? `<span class="rc-p">${x.score} %</span>${ratePill(x)}` : `<span class="rc-p">ohne Urteil</span>`}</button>`;
+    }).join("")}</div>
+    <p class="rate-hint">Prozent der geplanten Sätze, die du geschafft hast; knappe zählen halb. Gut ab ${RATING_GOOD} %, mittel ab ${RATING_OK} %, darunter schlecht.</p>`;
+}
+
 function renderDashboard() {
   let html = `<h1 class="nav-title">Dashboard</h1>`;
 
@@ -553,6 +653,8 @@ function renderDashboard() {
   }
 
   const list = allExercises();
+  html = dashTopHtml();
+  html += `<h2 class="dash-h2">Fortschritt</h2>`;
 
   // ---- Ebene (Workout-Art vs. Übung) + Zeitraum ----
   html += `<div class="seg" role="tablist">` +
@@ -1299,6 +1401,7 @@ function openSession(session, opts = {}) {
     if (act === "note-toggle") { formOpen = !formOpen; t.closest(".dayform").classList.toggle("open", formOpen); return; }
     if (act === "add-ex") {
       const picked = await pickExercise(session, "Übung hinzufügen");
+      if (picked && edit) delete picked.planned;   // nachgetragen: Plan von damals gilt
       if (picked) { session.exercises.push(picked); touch(); refresh(); }
       return;
     }
@@ -1482,7 +1585,13 @@ function openSummary(session, onSaved) {
           n + countedSets(e.sets).filter((x) => !x.completed).reduce((m, x) => m + x.reps * effectiveWeight(x.weight, e), 0), 0)
       : s.volume;
     const sets = s.setsDone + (openMode === "complete" ? s.setsOpen : 0);
-    let html = `<div class="sum-hero">
+    // Urteil so, wie die Einheit gespeichert würde.
+    const final = structuredClone(session);
+    resolveOpenSets(final, openMode);
+    finalizeSession(final);
+    const rating = store.rateSession(final);
+    let html = rating ? rateHero(rating, session, `${session.routineName}, ${fmtDuration(s.duration)}`) : "";
+    html += `<div class="sum-hero">
         <div><b>${fmtDuration(s.duration)}</b><span>Dauer</span></div>
         <div><b>${sets}</b><span>Sätze</span></div>
         <div><b>${Math.round(vol)} kg</b><span>Volumen</span></div>
@@ -1492,6 +1601,8 @@ function openSummary(session, onSaved) {
         <div class="seg"><button class="seg-btn ${openMode === "drop" ? "on" : ""}" data-open="drop">Verwerfen</button>
           <button class="seg-btn ${openMode === "complete" ? "on" : ""}" data-open="complete">Als erledigt zählen</button></div>`;
     }
+    if (rating) html += rateList(rating, new Set(s.prs.map((p) => p.name)));
+    html += nextTimeHtml(final);
     if (s.prs.length) {
       html += `<div class="section-title">Neue Bestwerte ★</div><div class="card">` + s.prs.map((p) =>
         `<div class="why-row"><span class="why-l">★ ${esc(p.name)}</span><span class="why-m">${nf.format(p.e1rm)} kg e1RM</span>
@@ -1507,7 +1618,7 @@ function openSummary(session, onSaved) {
     return html;
   };
 
-  const m = openModal("Geschafft 💪", build(), {
+  const m = openModal("Geschafft", build(), {
     doneLabel: "Speichern",
     cancelLabel: "Zurück",
     onCancel: () => { delete session.endDate; },
@@ -1691,7 +1802,9 @@ function openSessionDetail(id) {
     `Volumen ${Math.round(sessionVolume(s))} kg`,
   ].filter(Boolean).join(" · ");
   const form = [s.form && s.form !== "top" ? FORMS[s.form]?.label : "", ...(s.tags ?? []), s.note?.trim()].filter(Boolean);
-  const body = `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
+  const rating = store.rateSession(s);
+  const body = (rating ? rateHero(rating, s, s.routineName) + rateList(rating) : "") +
+    `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
     (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">📝 ${esc(form.join(" · "))}</div></div>` : "") +
     s.exercises.map((ex) => `
     <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${ex.deload ? " · Deload" : ""}${ex.light && ex.sets.length ? " · leichter Tag" : ""}</div>
@@ -1772,7 +1885,7 @@ function openProgress(routineId, exerciseId) {
       <span class="grow">${statusPill(st)}
         <div class="sub" style="margin-top:4px">${esc(statusDetail(st))}</div></span></div>`;
     const deloadBtn = (st.kind === "deloadSuggested" || st.kind === "stalled")
-        ? `<div class="setrow"><button class="btn-text" id="deload" style="color:#ff7a85;font-weight:700">⤵ Deload einplanen (−10 % nächste Einheit)</button></div>`
+        ? `<div class="setrow"><button class="btn-text" id="deload" style="color:#ff7461;font-weight:700">⤵ Deload einplanen (−10 % nächste Einheit)</button></div>`
         : st.kind === "deloadPlanned"
           ? `<div class="setrow"><button class="btn-text" id="undeload">Deload zurücknehmen</button></div>`
           : "";
@@ -1991,14 +2104,14 @@ function gridLines(min, max, fmt) {
   return [0, 0.5, 1].map((f) => {
     const v = min + (max - min) * f;
     const y = CH - PADB - f * (CH - PADT - PADB);
-    return `<line x1="${PADL}" y1="${y.toFixed(1)}" x2="${CW - 10}" y2="${y.toFixed(1)}" stroke="#2b3160" stroke-dasharray="${f ? "3 4" : "0"}"/>
-      <text x="${PADL - 5}" y="${(y + 3.5).toFixed(1)}" fill="#6b7099" font-size="10" text-anchor="end">${fmt(v)}</text>`;
+    return `<line x1="${PADL}" y1="${y.toFixed(1)}" x2="${CW - 10}" y2="${y.toFixed(1)}" stroke="#2c2e29" stroke-dasharray="${f ? "3 4" : "0"}"/>
+      <text x="${PADL - 5}" y="${(y + 3.5).toFixed(1)}" fill="#94978d" font-size="10" text-anchor="end">${fmt(v)}</text>`;
   }).join("");
 }
 
 const crosshairHtml = `<g class="xh" visibility="hidden">
-    <line x1="0" x2="0" y1="${PADT}" y2="${CH - PADB}" stroke="#8b9bff" stroke-width="1" stroke-dasharray="2 3" opacity="0.8"/>
-    <circle cx="0" r="4.5" fill="none" stroke="#f4f5fa" stroke-width="2"/>
+    <line x1="0" x2="0" y1="${PADT}" y2="${CH - PADB}" stroke="#f4f5ee" stroke-width="1" stroke-dasharray="2 3" opacity="0.8"/>
+    <circle cx="0" r="4.5" fill="none" stroke="#f4f5ee" stroke-width="2"/>
   </g>`;
 
 function svgOpen(ptsAttr) {
@@ -2040,31 +2153,31 @@ function lineChart(points, opts = {}) {
   const lineStr = coords.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ");
   const area = `M ${coords[0][0].toFixed(1)},${CH - PADB} L ${lineStr.replace(/ /g, " L ")} L ${coords.at(-1)[0].toFixed(1)},${CH - PADB} Z`;
   const dots = coords.map(([a, b], i) =>
-    `<circle cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="${i === coords.length - 1 ? 4.5 : 3}" fill="#7c8cf8"/>`).join("");
+    `<circle cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="${i === coords.length - 1 ? 4.5 : 3}" fill="#c6f24e"/>`).join("");
 
   let fcHtml = "";
   if (fc) {
     const x1 = X(fc.t1), x2 = X(fc.t2);
     fcHtml = `<line x1="${x1.toFixed(1)}" y1="${Y(fc.y1).toFixed(1)}" x2="${x2.toFixed(1)}" y2="${Y(fc.y2).toFixed(1)}"
-        stroke="#b18cff" stroke-width="2" stroke-dasharray="5 5" opacity="0.85"/>
-      <circle cx="${x2.toFixed(1)}" cy="${Y(fc.y2).toFixed(1)}" r="4" fill="none" stroke="#b18cff" stroke-width="2"/>
-      <text x="${(x2 - 2).toFixed(1)}" y="${Math.max(12, Y(fc.y2) - 9).toFixed(1)}" fill="#b18cff" font-size="11" font-weight="700" text-anchor="end">≈ ${nf.format(fc.y2)}</text>`;
+        stroke="#a3a69c" stroke-width="2" stroke-dasharray="5 5" opacity="0.85"/>
+      <circle cx="${x2.toFixed(1)}" cy="${Y(fc.y2).toFixed(1)}" r="4" fill="none" stroke="#a3a69c" stroke-width="2"/>
+      <text x="${(x2 - 2).toFixed(1)}" y="${Math.max(12, Y(fc.y2) - 9).toFixed(1)}" fill="#a3a69c" font-size="11" font-weight="700" text-anchor="end">≈ ${nf.format(fc.y2)}</text>`;
   }
 
   const [lx, ly] = coords.at(-1);
-  const lastLbl = `<text x="${lx.toFixed(1)}" y="${Math.max(12, ly - 10).toFixed(1)}" fill="#f2f3f7" font-size="11" font-weight="700" text-anchor="middle">${esc(points.at(-1).v)}</text>`;
+  const lastLbl = `<text x="${lx.toFixed(1)}" y="${Math.max(12, ly - 10).toFixed(1)}" fill="#f4f5ee" font-size="11" font-weight="700" text-anchor="middle">${esc(points.at(-1).v)}</text>`;
 
   return `${svgOpen(ptsAttr)}
     <defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#7c8cf8" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#7c8cf8" stop-opacity="0.02"/>
+      <stop offset="0" stop-color="#c6f24e" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#c6f24e" stop-opacity="0.02"/>
     </linearGradient></defs>
     ${gridLines(min, max, (v) => nf.format(v))}
     <path d="${area}" fill="url(#lg)"/>
-    <polyline points="${lineStr}" fill="none" stroke="#7c8cf8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <polyline points="${lineStr}" fill="none" stroke="#c6f24e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
     ${dots}${fcHtml}${lastLbl}
-    <text x="${PADL}" y="${CH - 6}" fill="#6b7099" font-size="10">${points[0].label}</text>
-    <text x="${CW - 10}" y="${CH - 6}" fill="#6b7099" font-size="10" text-anchor="end">${fc ? `+${opts.forecastWeeks} Wo.` : points.at(-1).label}</text>
+    <text x="${PADL}" y="${CH - 6}" fill="#94978d" font-size="10">${points[0].label}</text>
+    <text x="${CW - 10}" y="${CH - 6}" fill="#94978d" font-size="10" text-anchor="end">${fc ? `+${opts.forecastWeeks} Wo.` : points.at(-1).label}</text>
     ${crosshairHtml}
   </svg>`;
 }
@@ -2079,12 +2192,12 @@ function barChart(points) {
     const bx = PADL + i * gap + (gap - bw) / 2;
     const ty = CH - PADB - h;
     ptsAttr.push({ x: +(bx + bw / 2).toFixed(1), y: +ty.toFixed(1), l: p.label, v: p.v });
-    return `<rect x="${bx.toFixed(1)}" y="${ty.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(h, 1.5).toFixed(1)}" rx="3.5" fill="#7c8cf8" opacity="${i === points.length - 1 ? 1 : 0.55}"/>`;
+    return `<rect x="${bx.toFixed(1)}" y="${ty.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(h, 1.5).toFixed(1)}" rx="3.5" fill="#c6f24e" opacity="${i === points.length - 1 ? 1 : 0.55}"/>`;
   }).join("");
   return `${svgOpen(ptsAttr)}
     ${gridLines(0, max, (v) => String(Math.round(v)))}${bars}
-    <text x="${PADL}" y="${CH - 6}" fill="#6b7099" font-size="10">${points[0].label}</text>
-    <text x="${CW - 10}" y="${CH - 6}" fill="#6b7099" font-size="10" text-anchor="end">${points.at(-1).label}</text>
+    <text x="${PADL}" y="${CH - 6}" fill="#94978d" font-size="10">${points[0].label}</text>
+    <text x="${CW - 10}" y="${CH - 6}" fill="#94978d" font-size="10" text-anchor="end">${points.at(-1).label}</text>
     ${crosshairHtml}
   </svg>`;
 }
@@ -2099,7 +2212,7 @@ function trendSummary(points) {
   const arrow = perWeek > 0.05
     ? `<span style="color:var(--green)">▲ +${nf.format(perWeek)} kg/Woche</span>`
     : perWeek < -0.05
-      ? `<span style="color:#ff7a85">▼ ${nf.format(perWeek)} kg/Woche</span>`
+      ? `<span style="color:#ff7461">▼ ${nf.format(perWeek)} kg/Woche</span>`
       : `<span>→ stabil</span>`;
   return `<div class="trend">${arrow} · Prognose in 4 Wochen: <b>≈ ${nf.format(proj)} kg</b></div>`;
 }
@@ -2165,9 +2278,9 @@ function multiLineChart(series, { showTheorie, fmtY, padL } = {}) {
   const colsJson = JSON.stringify(cols).replace(/'/g, "&#39;");
   return `<svg class="chart mchart" viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="xMidYMid meet" data-w="${CW}" data-cols='${colsJson}'>
     ${s}
-    <text x="${PL}" y="${CH - 6}" fill="#6b7099" font-size="10">${startLbl}</text>
-    <text x="${CW - MPADR}" y="${CH - 6}" fill="#6b7099" font-size="10" text-anchor="end">${endLbl}</text>
-    <g class="mxh" visibility="hidden"><line x1="0" x2="0" y1="${MPADT}" y2="${CH - MPADB}" stroke="#8b9bff" stroke-width="1" stroke-dasharray="2 3" opacity="0.8"/></g>
+    <text x="${PL}" y="${CH - 6}" fill="#94978d" font-size="10">${startLbl}</text>
+    <text x="${CW - MPADR}" y="${CH - 6}" fill="#94978d" font-size="10" text-anchor="end">${endLbl}</text>
+    <g class="mxh" visibility="hidden"><line x1="0" x2="0" y1="${MPADT}" y2="${CH - MPADB}" stroke="#f4f5ee" stroke-width="1" stroke-dasharray="2 3" opacity="0.8"/></g>
     <g class="mdots"></g>
   </svg>`;
 }
@@ -2180,8 +2293,8 @@ function gridLines2(min, max, fmt, padL) {
   return [0, 0.5, 1].map((f) => {
     const v = min + (max - min) * f;
     const y = CH - MPADB - f * (CH - MPADT - MPADB);
-    return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${CW - MPADR}" y2="${y.toFixed(1)}" stroke="#2b3160" stroke-dasharray="${f ? "3 4" : "0"}"/>
-      <text x="${PL - 5}" y="${(y + 3.5).toFixed(1)}" fill="#6b7099" font-size="10" text-anchor="end">${lbl(v)}</text>`;
+    return `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${CW - MPADR}" y2="${y.toFixed(1)}" stroke="#2c2e29" stroke-dasharray="${f ? "3 4" : "0"}"/>
+      <text x="${PL - 5}" y="${(y + 3.5).toFixed(1)}" fill="#94978d" font-size="10" text-anchor="end">${lbl(v)}</text>`;
   }).join("");
 }
 
@@ -2192,13 +2305,13 @@ function heatmapHtml({ grid, start, weeks, maxVol, days }) {
   const w = gx + weeks * (cell + gap) + 4;
   const h = gy + rows * (cell + gap) + 26;
   let s = `<svg class="heatmap" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">`;
-  dayLab.forEach((d, r) => { if (r % 2 === 0) s += `<text x="${gx - 6}" y="${gy + r * (cell + gap) + 10}" fill="#686e99" font-size="8.5" text-anchor="end">${d}</text>`; });
+  dayLab.forEach((d, r) => { if (r % 2 === 0) s += `<text x="${gx - 6}" y="${gy + r * (cell + gap) + 10}" fill="#94978d" font-size="8.5" text-anchor="end">${d}</text>`; });
   for (let wk = 0; wk < weeks; wk++) {
     for (let r = 0; r < rows; r++) {
       const vol = grid[wk][r];
       const x = gx + wk * (cell + gap), y = gy + r * (cell + gap);
-      let fill = "#262d58", op = 1;
-      if (vol > 0) { fill = "#3ddc97"; op = 0.35 + 0.65 * (maxVol ? vol / maxVol : 1); }
+      let fill = "#2c2e29", op = 1;
+      if (vol > 0) { fill = "#c6f24e"; op = 0.35 + 0.65 * (maxVol ? vol / maxVol : 1); }
       s += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="${fill}" opacity="${op.toFixed(2)}"/>`;
     }
   }
@@ -2209,7 +2322,7 @@ function heatmapHtml({ grid, start, weeks, maxVol, days }) {
     const d = new Date(start); d.setDate(d.getDate() + wk * 7);
     if (d.getMonth() !== lastMonth) {
       lastMonth = d.getMonth();
-      s += `<text x="${gx + wk * (cell + gap)}" y="${baseY}" fill="#686e99" font-size="9">${d.toLocaleDateString("de-DE", { month: "short" })}</text>`;
+      s += `<text x="${gx + wk * (cell + gap)}" y="${baseY}" fill="#94978d" font-size="9">${d.toLocaleDateString("de-DE", { month: "short" })}</text>`;
     }
   }
   s += `</svg>`;
@@ -2273,7 +2386,7 @@ function mchartScrub(e) {
   xh.setAttribute("visibility", "visible");
   xh.querySelector("line").setAttribute("transform", `translate(${col.x},0)`);
   svg.querySelector(".mdots").innerHTML = col.items
-    .map((it) => `<circle cx="${col.x}" cy="${it.y}" r="4.5" fill="none" stroke="#f4f5fa" stroke-width="2"/>`).join("");
+    .map((it) => `<circle cx="${col.x}" cy="${it.y}" r="4.5" fill="none" stroke="#f4f5ee" stroke-width="2"/>`).join("");
 
   const card = svg.closest(".chart-card");
   const tip = card && card.querySelector(".tip");

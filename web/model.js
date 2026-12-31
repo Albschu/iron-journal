@@ -391,6 +391,36 @@ export function freshStart(entries) {
 
 const doneWorking = (logged) => workingSets(logged.sets).filter((s) => s.completed);
 
+// MARK: - Urteil über ein Training
+//
+// Jeder geplante Arbeitssatz wird mit dem gemachten verglichen:
+//   met  – geschafft: mindestens Plan (oder gleich starke Kombination, z. B. mehr
+//          Gewicht bei weniger Wdh, gemessen am e1RM) → 1 Punkt
+//   near – knapp: genau 1 Wdh zu wenig → ½ Punkt. Der Plan ist meist „+1 Wdh“;
+//          wer die letzte Leistung nur hält, landet so bei „mittel“.
+//   miss – weniger oder ausgelassen → 0 Punkte
+// Punkte ÷ geplante Sätze = Prozent. Zusätzliche Sätze zählen nicht extra.
+export const RATING_GOOD = 80;
+export const RATING_OK = 50;
+const MARK_POINTS = { met: 1, near: 0.5, miss: 0 };
+
+export function ratingLevel(score) {
+  return score >= RATING_GOOD ? "good" : score >= RATING_OK ? "ok" : "bad";
+}
+
+/// weight null = Gewicht frei (erstes Mal, da zählen nur die Wdh).
+function plannedSets(sets, planKind) {
+  return workingSets(sets).map((s) => ({ reps: s.reps, weight: planKind === "start" ? null : s.weight }));
+}
+
+export function setMark(planned, done) {
+  if (!done) return "miss";
+  const heavyEnough = planned.weight === null || done.weight >= planned.weight - 1e-6;
+  if (heavyEnough && done.reps >= planned.reps) return "met";
+  if (planned.weight > 0 && epley1RM(done.weight, done.reps) >= epley1RM(planned.weight, planned.reps) - 1e-6) return "met";
+  return heavyEnough && done.reps > 0 && done.reps === planned.reps - 1 ? "near" : "miss";
+}
+
 /// Plan für die nächste Einheit aus dem bisherigen Verlauf (älteste zuerst).
 /// Liefert { kind, range, step, from, to, … } mit kind ∈
 ///   start  – noch kein Verlauf (Vorgaben gelten)
@@ -757,6 +787,8 @@ export class Store {
     if (this._isLight(ex, form)) logged.light = true;
     if (ex.pulleys) logged.pulleys = ex.pulleys;
     if (ex.deloadNext) logged.deload = true;
+    // Was heute geplant war – Grundlage für das Urteil „gut/mittel/schlecht“.
+    logged.planned = plannedSets(logged.sets, this.plan(ex).kind);
     return logged;
   }
 
@@ -769,6 +801,7 @@ export class Store {
   setPulleys(logged, pulleys) {
     const ex = this.exercise(logged.exerciseId);
     const known = ex ? ex.pulleys : logged.pulleys;
+    const oldPlanned = logged.planned;
     const oldLogged = logged.pulleys;
     const oldEx = ex && structuredClone(ex);
     const oldWeights = logged.sets.map((s) => [s, s.weight]);
@@ -777,6 +810,8 @@ export class Store {
     const f = pulleys / pulleysOf(logged);
     if (known && f !== 1)
       for (const s of logged.sets) if (!s.completed) s.weight = roundToStep(s.weight * f, step);
+    if (known && f !== 1 && logged.planned)
+      logged.planned = logged.planned.map((p) => (p.weight ? { ...p, weight: roundToStep(p.weight * f, step) } : p));
     logged.pulleys = pulleys;
     if (ex) {
       if (!known) {
@@ -794,6 +829,7 @@ export class Store {
     return () => {
       for (const [s, w] of oldWeights) s.weight = w;
       restore(logged, "pulleys", oldLogged);
+      restore(logged, "planned", oldPlanned);
       for (const e of stamped) delete e.pulleys;
       if (ex) {
         for (const k of ["pulleys", "nextWeight", "targets"]) restore(ex, k, oldEx[k]);
@@ -831,31 +867,33 @@ export class Store {
   }
 
   /// Plan für die nächste Einheit dieser Übung (ohne laufende Einheit).
-  plan(ex) {
-    return progressionPlan(ex, this.history(ex.id));
+  plan(ex, history = this.history(ex.id)) {
+    return progressionPlan(ex, history);
   }
 
   // Deload und von Hand festgelegtes Gewicht gelten auch an schlechten Tagen.
-  _isLight(ex, form) {
-    return form === "low" && ["reps", "up", "down"].includes(this.plan(ex).kind);
+  _isLight(ex, form, history = this.history(ex.id)) {
+    return form === "low" && ["reps", "up", "down"].includes(this.plan(ex, history).kind);
   }
 
   /// Tagesform im laufenden Training ändern: Übungen ohne abgehakten Satz werden
   /// neu vorbefüllt. Liefert eine Rückgängig-Funktion.
   applyForm(session, form) {
-    const before = { form: session.form, ex: session.exercises.map((e) => ({ e, sets: e.sets, light: e.light })) };
+    const before = { form: session.form, ex: session.exercises.map((e) => ({ e, sets: e.sets, light: e.light, planned: e.planned })) };
     session.form = form;
     for (const e of session.exercises) {
       const ex = this.exercise(e.exerciseId);
       if (!ex || e.skipped || e.sets.some((s) => s.completed)) continue;
       const fresh = this.makeLoggedExercise(ex, form);
       e.sets = fresh.sets;
+      e.planned = fresh.planned;
       if (fresh.light) e.light = true; else delete e.light;
     }
     return () => {
       session.form = before.form;
-      for (const { e, sets, light } of before.ex) {
+      for (const { e, sets, light, planned } of before.ex) {
         e.sets = sets;
+        if (planned) e.planned = planned; else delete e.planned;
         if (light) e.light = true; else delete e.light;
       }
     };
@@ -874,8 +912,8 @@ export class Store {
       progressSignal(now) >= progressSignal(ref.logged);
   }
 
-  _prefillSets(ex, form = "top") {
-    const p = this.plan(ex);
+  _prefillSets(ex, form = "top", history = this.history(ex.id)) {
+    const p = this.plan(ex, history);
     if (p.kind === "start") {
       return ex.targets.map((t) => ({
         id: uid(), reps: t.reps, weight: t.weight, isWarmup: t.isWarmup, completed: false,
@@ -886,7 +924,7 @@ export class Store {
     // Satzzahl nicht unter deine übliche – das Maximum der letzten 3 Einheiten
     // (bei weniger als 2 Einheiten mindestens die Vorgabe). Fehlende Sätze
     // kommen mit dem letzten Arbeitsgewicht und der Wdh-Untergrenze dazu.
-    const recent = this.history(ex.id).filter((e) => !e.logged.deload && !e.logged.light).slice(-3);
+    const recent = history.filter((e) => !e.logged.deload && !e.logged.light).slice(-3);
     let want = Math.max(0, ...recent.map((e) => workingSets(e.logged.sets).length));
     if (recent.length < 2) want = Math.max(want, ex.targets.filter((t) => !t.isWarmup).length);
     if (p.last.converted) for (const s of sets) s.weight = roundToStep(s.weight, p.step || 2.5);
@@ -911,7 +949,57 @@ export class Store {
       }
       return { id: uid(), reps, weight, isWarmup: s.isWarmup, ...(s.isDrop && { isDrop: true }), completed: false };
     });
-    return this._isLight(ex, form) ? lightenSets(filled, p.step, min) : filled;
+    return this._isLight(ex, form, history) ? lightenSets(filled, p.step, min) : filled;
+  }
+
+  // -- Urteil: Wie gut war das Training, gemessen am Plan? --
+
+  /// Geplante Arbeitssätze einer geloggten Übung. Einheiten von vor dem Urteil
+  /// haben keinen gespeicherten Plan; er wird aus dem Verlauf davor nachgerechnet.
+  /// null = nicht bewertbar (nur heute hinzugefügt, gelöscht, erstes Mal).
+  _plannedFor(session, logged, historyOf) {
+    if (logged.planned) return logged.planned;
+    const ex = this.exercise(logged.exerciseId);
+    if (!ex) return null;
+    const before = historyOf(ex.id).filter((h) => h.id !== session.id && new Date(h.date) < new Date(session.date));
+    if (!before.length) return null;
+    const then = { ...ex, nextWeight: 0, deloadNext: !!logged.deload };
+    const f = pulleysOf(logged) / pulleysOf(ex);
+    return plannedSets(this._prefillSets(then, session.form ?? "top", before), "reps")
+      .map((p) => ({ ...p, weight: p.weight * f }));
+  }
+
+  /// Urteil einer Einheit oder null, wenn es keinen Plan zum Vergleichen gibt:
+  /// { score 0–100, level, total, met, near, exercises: [{ name, planned, done,
+  ///   marks, score }] }. historyOf erlaubt einen Zwischenspeicher für Listen.
+  rateSession(session, historyOf = (id) => this.history(id)) {
+    const exercises = [];
+    for (const e of session.exercises) {
+      const planned = this._plannedFor(session, e, historyOf);
+      if (!planned?.length) continue;
+      const done = e.skipped ? [] : doneWorking(e);
+      // Anderes Gerät (Gewicht mehr als halbiert/verdoppelt): nicht vergleichbar.
+      const a = Math.max(...planned.map((p) => p.weight ?? 0)), b = topWorkingWeight(done);
+      if (a > 0 && b > 0 && (b < a * 0.5 || b > a * 2)) continue;
+      const marks = planned.map((p, i) => setMark(p, done[i]));
+      exercises.push({ id: e.exerciseId, name: e.name, planned, done, marks,
+        score: marks.reduce((n, k) => n + MARK_POINTS[k], 0) / marks.length });
+    }
+    const all = exercises.flatMap((e) => e.marks);
+    if (!all.length) return null;
+    const score = Math.round(100 * all.reduce((n, k) => n + MARK_POINTS[k], 0) / all.length);
+    return { score, level: ratingLevel(score), total: all.length,
+      met: all.filter((k) => k === "met").length, near: all.filter((k) => k === "near").length, exercises };
+  }
+
+  /// Urteile vieler Einheiten (Map id → Urteil | null), Verlauf nur einmal je Übung.
+  rateSessions(sessions = this.sessions) {
+    const cache = new Map();
+    const historyOf = (id) => {
+      if (!cache.has(id)) cache.set(id, this.history(id));
+      return cache.get(id);
+    };
+    return new Map(sessions.map((s) => [s.id, this.rateSession(s, historyOf)]));
   }
 
   // -- Deload per Tipp: nächste Einheit der Übung mit −10 % --
