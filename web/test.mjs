@@ -8,7 +8,7 @@ import {
   workoutStats, WORKOUT_METRICS, sessionStrengthIndex, fmtVolume, fmtMetric, uid,
   liftClass, repRange, progressionPlan,
   restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
-  repRangeFromHistory, freshStart, lightWeight,
+  setMark, repRangeFromHistory, freshStart, lightWeight,
   rotationState, makeVariant, addVariant, promoteVariant, removeVariant, variantSuggestions,
 } from "./model.js";
 
@@ -934,6 +934,53 @@ const DAY = 86400000;
   s = freshStore([b]);
   logSession(s, b, 1 * DAY, [[6, 0, true]]);
   eq(s.makeSession(b, "low").exercises[0].sets[0].reps, 4, "Körpergewicht: 2 Wdh weniger");
+}
+
+// ---------- Urteil: gut / mittel / schlecht ----------
+{
+  eqs(setMark({ reps: 9, weight: 25 }, { reps: 9, weight: 25 }), "met", "Plan geschafft");
+  eqs(setMark({ reps: 9, weight: 25 }, { reps: 8, weight: 25 }), "near", "1 Wdh zu wenig = knapp");
+  eqs(setMark({ reps: 9, weight: 25 }, { reps: 9, weight: 22.5 }), "miss", "weniger Gewicht zählt nicht");
+  eqs(setMark({ reps: 9, weight: 25 }, { reps: 7, weight: 27.5 }), "met", "mehr Gewicht gleicht weniger Wdh aus");
+  eqs(setMark({ reps: 8, weight: null }, { reps: 8, weight: 12 }), "met", "erstes Mal: nur Wdh zählen");
+
+  const r = routine("Push", [exercise("Fly", Array.from({ length: 4 }, () => setTarget(8, 20)), 2.5)]);
+  r.exercises[0].repRange = { min: 8, max: 12 };
+  const s = freshStore([r]);
+  logSession(s, r, 1 * DAY, [[8, 20, true], [8, 20, true], [8, 20, true], [8, 20, true]]);
+  const run = (reps, form = "top") => {
+    const ses = s.makeSession(r, form);
+    ses.date = new Date(2 * DAY).toISOString();
+    ses.exercises[0].sets.forEach((x, i) => { x.completed = reps[i] > 0; x.reps = reps[i]; });
+    resolveOpenSets(ses, "drop");
+    return ses;
+  };
+  const rate = (...a) => s.rateSession(run(...a));
+  eq(rate([9, 9, 9, 9]).score, 100, "alles geschafft");
+  eqs(rate([9, 9, 9, 8]).level, "good", "ein Satz knapp = gut");
+  eqs(rate([8, 8, 8, 8]).level, "ok", "letzte Leistung gehalten = mittel");
+  eqs(rate([9, 6, 5, 0]).level, "bad", "ein von vier Sätzen = schlecht");
+  eq(rate([9, 9, 9, 0]).score, 75, "verworfener Satz zählt als nicht geschafft");
+  eq(rate([8, 8, 8, 8], "ok").score, 100, "„Geht so“: Plan ist die letzte Leistung");
+  const skip = run([9, 9, 9, 9]); skip.exercises[0].skipped = true; skip.exercises[0].sets = [];
+  eq(s.rateSession(skip).score, 0, "übersprungen zählt als nicht geschafft");
+
+  // Alte Einheiten ohne gespeicherten Plan: aus dem Verlauf davor nachgerechnet
+  const old = run([9, 9, 8, 6]); const want = s.rateSession(old).score;
+  delete old.exercises[0].planned; s.saveSession(old);
+  eq(s.rateSessions().get(old.id).score, want, "nachgerechnet wie gespeichert");
+  const first = structuredClone(s.sessions.at(-1)); delete first.exercises[0].planned;
+  eqs(s.rateSession(first), null, "erste Einheit ohne gespeicherten Plan: kein Urteil");
+
+  // Tagesform und Rollenwechsel ziehen den Plan mit, Rückgängig auch
+  const live = s.makeSession(r, "top"), w0 = live.exercises[0].planned[0].weight;
+  const undoForm = s.applyForm(live, "low");
+  eq(live.exercises[0].planned[0].weight, 17.5, "leichter Tag: leichterer Plan");
+  undoForm(); eq(live.exercises[0].planned[0].weight, w0, "Plan zurück");
+  s.setPulleys(live.exercises[0], 1);
+  const undoP = s.setPulleys(live.exercises[0], 2);
+  eq(live.exercises[0].planned[0].weight, 2 * w0, "2 Rollen: Plan umgerechnet");
+  undoP(); eq(live.exercises[0].planned[0].weight, w0, "Rollen zurück");
 }
 
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);
