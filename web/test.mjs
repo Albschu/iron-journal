@@ -10,6 +10,7 @@ import {
   restSeconds, nextRoutine, weekGoalStatus, sessionSummary, resolveOpenSets,
   setMark, repRangeFromHistory, freshStart, lightWeight,
   rotationState, makeVariant, addVariant, promoteVariant, removeVariant, variantSuggestions,
+  supersetOf, linkSuperset, sessionBlocks, supersetRoundOpen,
 } from "./model.js";
 
 // In-Memory-Storage als localStorage-Ersatz.
@@ -981,6 +982,43 @@ const DAY = 86400000;
   const undoP = s.setPulleys(live.exercises[0], 2);
   eq(live.exercises[0].planned[0].weight, 2 * w0, "2 Rollen: Plan umgerechnet");
   undoP(); eq(live.exercises[0].planned[0].weight, w0, "Rollen zurück");
+}
+
+// ---- Supersets ----
+{
+  const mk = (n, sets = 2) => exercise(n, Array.from({ length: sets }, () => setTarget(8, 10)));
+  const r = routine("Rücken", [mk("Facepulls", 3), mk("Rudern"), mk("Bizeps")]);
+  const s = freshStore([r]);
+  linkSuperset(r.exercises, r.exercises[2], r.exercises[0]);
+  eqs(r.exercises.map((e) => e.name).join(), "Facepulls,Bizeps,Rudern", "Partner rückt direkt dahinter");
+
+  const ses = s.makeSession(r), [f, b, row] = ses.exercises;
+  f.sets.unshift({ id: "w", reps: 8, weight: 5, isWarmup: true, completed: false });
+  f.sets.splice(2, 0, { id: "d", reps: 8, weight: 5, isDrop: true, completed: false });
+  const order = () => sessionBlocks(ses.exercises).map((x) => x.rows.map((q) => q.ex.name[0] + q.round).join(" ")).join(" | ");
+  eqs(order(), "F0 F1 F1 B1 F2 B2 F3 | R1 R2", "Aufwärmen, dann Runden im Wechsel samt Dropsatz");
+
+  const done = (x) => { x.completed = true; return supersetRoundOpen(ses.exercises, x); };
+  eqs(done(f.sets[0]), false, "nach dem Aufwärmsatz normale Pause");
+  f.sets[2].completed = true;
+  eqs(done(f.sets[1]), true, "Partner noch offen: keine Pause");
+  eqs(done(b.sets[0]), false, "Runde fertig: Pause");
+  eqs(done(row.sets[0]), false, "ohne Superset immer Pause");
+  f.sets[3].completed = true; b.sets[1].completed = true;
+  eqs(done(f.sets[4]), false, "überzählige Runde allein: Pause");
+
+  b.skipped = true;
+  eq(supersetOf(ses.exercises, f).length, 1, "Partner übersprungen: läuft allein weiter");
+
+  // Der Superset hängt am Platz im Workout, nicht an der Variante
+  const v = makeVariant(r.exercises[1], "Hammercurls");
+  addVariant(r.exercises[1], v);
+  promoteVariant(r, 1, v.id);
+  eq(supersetOf(r.exercises, r.exercises[0]).length, 2, "Superset übersteht neue Hauptübung");
+  removeVariant(r, 1, v.id);
+  eq(supersetOf(r.exercises, r.exercises[0]).length, 2, "Superset übersteht Entfernen der Hauptübung");
+  removeVariant(r, 1, r.exercises[1].id);
+  eq(supersetOf(r.exercises, r.exercises[0]).length, 1, "Partner gelöscht: kein Superset mehr");
 }
 
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);

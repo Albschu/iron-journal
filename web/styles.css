@@ -586,3 +586,29 @@ i.near { background: linear-gradient(to top, var(--orange) 50%, transparent 50%)
 @media (min-width: 760px) {
   button.rate-hero, .screen > .rate-hero { border-radius: var(--radius); width: 100%; margin: 0; }
 }
+
+/* Superset: Tabelle mit einer Spalte je Übung und einer Zeile je Runde */
+.super-l { padding: 20px 16px 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.modal-grp.super { margin-top: 0; }
+.super-row { display: grid; grid-template-columns: 28px 1fr 1fr; align-items: center;
+  padding: 4px 8px 4px 4px; border-bottom: 1px solid var(--line); }
+.super-n { text-align: center; font-size: 13px; font-weight: 700; color: var(--faint); }
+.super-cell { min-width: 0; align-self: start; }
+.super-col { display: flex; align-items: center; min-width: 0; padding: 4px 0 4px 8px; }
+.super-col b { flex: 1; min-width: 0; font-size: 15px; line-height: 1.25; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.super-col .mini-link { font-size: 22px; line-height: 1; color: var(--muted); padding: 6px 8px 10px; }
+.setrow.super-set { gap: 8px; padding: 6px 8px; border: none; border-radius: 12px; }
+.setrow.super-set.done { background: none; }
+.setrow.super-set.cur { box-shadow: inset 0 0 0 1.5px var(--tint); }
+.super-set .setval { flex: 1; min-width: 0; justify-content: center; gap: 5px; padding: 9px 4px; white-space: nowrap; }
+.super-set .setval b { font-size: 17px; }
+.super-foot { justify-content: space-between; padding: 4px 14px; }
+.setrow select.super-sel { min-width: 0; max-width: 60%; }
+@media (max-width: 370px) {
+  .setrow.super-set { gap: 5px; padding: 6px 4px; }
+  .super-set .setval { gap: 2px; padding: 9px 2px; }
+  .super-set .setval b { font-size: 15px; }
+  .setrow.super-foot { gap: 4px; padding: 4px 8px; }
+  .super-foot .btn-text { font-size: 13px; padding: 10px 2px; white-space: nowrap; }
+}
