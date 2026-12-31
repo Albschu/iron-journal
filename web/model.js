@@ -549,9 +549,10 @@ export function addVariant(slot, variant) {
   if (slot.rotateEvery === undefined) slot.rotateEvery = liftClass(slot.name) === "small" ? 0 : DEFAULT_ROTATE;
 }
 
-function rebuildSlot(head, alts, rotateEvery) {
+function rebuildSlot(head, alts, { rotateEvery, superset }) {
+  if (superset) head.superset = superset;   // hängt am Platz, nicht an der Variante
   delete head.alts; delete head.rotateEvery;
-  for (const a of alts) { delete a.alts; delete a.rotateEvery; }
+  for (const a of alts) { delete a.alts; delete a.rotateEvery; delete a.superset; }
   if (alts.length) { head.alts = alts; head.rotateEvery = rotateEvery ?? 0; }
   return head;
 }
@@ -561,7 +562,7 @@ export function promoteVariant(routine, slotIndex, variantId) {
   const slot = routine.exercises[slotIndex], all = variantsOf(slot);
   const head = all.find((v) => v.id === variantId);
   if (!head) return;
-  routine.exercises[slotIndex] = rebuildSlot(head, all.filter((v) => v !== head), slot.rotateEvery);
+  routine.exercises[slotIndex] = rebuildSlot(head, all.filter((v) => v !== head), { ...slot });
 }
 
 /// Entfernt eine Variante (auch die Hauptübung – dann rückt die nächste nach).
@@ -569,7 +570,7 @@ export function removeVariant(routine, slotIndex, variantId) {
   const slot = routine.exercises[slotIndex];
   const rest = variantsOf(slot).filter((v) => v.id !== variantId);
   if (!rest.length) routine.exercises.splice(slotIndex, 1);
-  else routine.exercises[slotIndex] = rebuildSlot(rest[0], rest.slice(1), slot.rotateEvery);
+  else routine.exercises[slotIndex] = rebuildSlot(rest[0], rest.slice(1), { ...slot });
 }
 
 // Vorschläge je Bewegungsmuster (nur Grundübungen).
@@ -595,6 +596,65 @@ export function variantSuggestions(slot) {
   const group = VARIANT_GROUPS.find(([keys]) => keys.some((k) => n.includes(k)));
   const have = new Set(variantsOf(slot).map((v) => v.name.trim().toLowerCase()));
   return group ? group[1].filter((x) => !have.has(x.toLowerCase())) : [];
+}
+
+// MARK: - Supersets
+//
+// Zwei Übungen im Wechsel ohne Pause dazwischen (z. B. Facepulls + Bizeps).
+// Beide tragen dieselbe Kennung `superset` – in der Einheit und, wenn dauerhaft,
+// am Übungsplatz im Workout. Fehlt der Partner (gelöscht, übersprungen), läuft
+// die andere Übung von selbst normal weiter.
+
+/// Alle Übungen des Supersets in Reihenfolge; ohne aktiven Partner nur [ex].
+export function supersetOf(exercises, ex) {
+  if (!ex.superset || ex.skipped) return [ex];
+  return exercises.filter((e) => e.superset === ex.superset && !e.skipped);
+}
+
+/// Verbindet zwei Übungen; die hintere rückt direkt hinter die vordere.
+export function linkSuperset(exercises, a, b) {
+  unlinkSuperset(exercises, a);
+  unlinkSuperset(exercises, b);
+  a.superset = b.superset = uid();
+  const [first, second] = exercises.indexOf(a) < exercises.indexOf(b) ? [a, b] : [b, a];
+  exercises.splice(exercises.indexOf(second), 1);
+  exercises.splice(exercises.indexOf(first) + 1, 0, second);
+}
+
+export function unlinkSuperset(exercises, ex) {
+  const id = ex.superset;
+  if (id) for (const e of exercises) if (e.superset === id) delete e.superset;
+}
+
+/// Ablauf der Einheit: ein Block je Übung bzw. Superset, mit den Sätzen in der
+/// Reihenfolge, in der sie dran sind: [{ members, rows: [{ ex, set, round }] }].
+/// Im Superset erst alle Aufwärmsätze (round 0), dann Runde für Runde; ein
+/// Dropsatz gehört zur Runde seines Arbeitssatzes.
+export function sessionBlocks(exercises) {
+  const seen = new Set(), blocks = [];
+  for (const e of exercises) {
+    if (seen.has(e)) continue;
+    const members = supersetOf(exercises, e);
+    const rows = members.flatMap((ex) => {
+      let round = 0;
+      return ex.sets.map((set) => {
+        if (!set.isWarmup && (!set.isDrop || !round)) round++;
+        return { ex, set, round: set.isWarmup ? 0 : round };
+      });
+    });
+    if (members.length > 1) rows.sort((x, y) => x.round - y.round);   // stabil
+    for (const m of members) seen.add(m);
+    blocks.push({ members, rows });
+  }
+  return blocks;
+}
+
+/// Ist die Superset-Runde dieses Satzes noch nicht fertig? Dann keine Pause.
+export function supersetRoundOpen(exercises, set) {
+  const block = sessionBlocks(exercises).find((b) => b.rows.some((r) => r.set === set));
+  if (!block || block.members.length < 2) return false;
+  const round = block.rows.find((r) => r.set === set).round;
+  return round > 0 && block.rows.some((r) => r.round === round && !r.set.completed);
 }
 
 // MARK: - Pausenzeit je Übungsart
@@ -777,7 +837,11 @@ export class Store {
       note: "",
       tags: [],
       form,
-      exercises: rt.exercises.map((ex) => this.makeLoggedExercise(this.active(ex), form)),
+      exercises: rt.exercises.map((slot) => {
+        const logged = this.makeLoggedExercise(this.active(slot), form);
+        if (slot.superset) logged.superset = slot.superset;
+        return logged;
+      }),
     };
   }
 

@@ -7,6 +7,7 @@ import {
   workoutStats, WORKOUT_METRICS, repRange,
   variantsOf, rotationState, makeVariant, addVariant, promoteVariant, removeVariant,
   variantSuggestions, DEFAULT_ROTATE,
+  supersetOf, linkSuperset, unlinkSuperset, sessionBlocks, supersetRoundOpen,
   restSeconds, nextRoutine, RATING_GOOD, RATING_OK, weekGoalStatus, sessionSummary, resolveOpenSets,
   fmtWeight, fmtWeightShort, fmtDate, fmtMetric,
 } from "./model.js";
@@ -1277,25 +1278,33 @@ function openSession(session, opts = {}) {
   }
 
   function afterCheck(ex, set) {
-    // Folgt direkt ein offener Dropsatz, geht es ohne Pause weiter.
+    // Folgt direkt ein offener Dropsatz oder ist die Superset-Runde noch nicht
+    // fertig, geht es ohne Pause weiter.
     const next = ex.sets[ex.sets.indexOf(set) + 1];
-    if (next?.isDrop && !next.completed) stopRest();
-    else if (!edit) startRest(restSeconds(ex.name));
+    if ((next?.isDrop && !next.completed) || supersetRoundOpen(session.exercises, set)) stopRest();
+    else if (!edit) startRest(Math.max(...supersetOf(session.exercises, ex).map((e) => restSeconds(e.name))));
     scrollToCurrent();
   }
 
   async function exerciseMenu(ei) {
     const ex = session.exercises[ei];
+    const group = supersetOf(session.exercises, ex);
     const act = await actionSheet(ex.name, [
-      ...(ei < session.exercises.length - 1 ? [{ label: "⤓ Später machen (ans Ende)", act: "later" }] : []),
+      group.length > 1 ? { label: "🔗 Superset auflösen", act: "unlink" }
+        : { label: "🔗 Superset mit anderer Übung", act: "link" },
+      ...(session.exercises.slice(ei + 1).some((e) => !group.includes(e)) ? [{ label: "⤓ Später machen (ans Ende)", act: "later" }] : []),
       { label: "◎ Seilzug: 1 oder 2 Rollen", act: "pulleys" },
       { label: "⇄ Gegen andere Übung tauschen", act: "swap" },
       { label: "⤼ Heute überspringen", act: "skip", danger: true },
     ]);
     if (act === "later") {
-      session.exercises.push(session.exercises.splice(ei, 1)[0]);
+      session.exercises = [...session.exercises.filter((e) => !group.includes(e)), ...group];
       touch(); refresh();
-      toast(`${ex.name} ans Ende verschoben`);
+      toast(`${group.map((e) => e.name).join(" + ")} ans Ende verschoben`);
+    } else if (act === "link") {
+      await linkExercise(ex);
+    } else if (act === "unlink") {
+      await unlinkExercise(ex);
     } else if (act === "skip") {
       ex.skippedSets = ex.sets; ex.sets = []; ex.skipped = true;
       touch(); refresh();
@@ -1304,6 +1313,57 @@ function openSession(session, opts = {}) {
     } else if (act === "pulleys") {
       await choosePulleys(ei);
     }
+  }
+
+  // Workout und Übungsplatz, aus dem eine Übung dieser Einheit stammt.
+  function slotOf(ex) {
+    const rt = store.routines.find((r) => r.id === session.routineId);
+    return { rt, slot: rt?.exercises.find((x) => variantsOf(x).some((v) => v.id === ex.exerciseId)) };
+  }
+
+  // Superset: zwei Übungen im Wechsel, nur heute oder jedes Mal.
+  async function linkExercise(ex) {
+    const others = session.exercises.filter((e) =>
+      e !== ex && !e.skipped && supersetOf(session.exercises, e).length < 2);
+    if (!others.length) { toast("Keine weitere freie Übung – füge unten erst eine hinzu"); return; }
+    const id = await actionSheet(`${ex.name} im Superset mit …`, others.map((e) => ({ label: e.name, act: e.id })));
+    const partner = others.find((e) => e.id === id);
+    if (!partner) return;
+    const { rt, slot } = slotOf(ex), { slot: slot2 } = slotOf(partner);
+    let before = null;
+    if (slot && slot2 && slot !== slot2) {
+      const act = await actionSheet(`${ex.name} + ${partner.name}`, [
+        { label: "Nur heute", act: "today" }, { label: "Jedes Mal", act: "always" }]);
+      if (!act) return;
+      if (act === "always") {
+        before = structuredClone(rt);
+        linkSuperset(rt.exercises, slot, slot2);
+        store.upsertRoutine(rt);
+      }
+    }
+    const order = [...session.exercises];
+    linkSuperset(session.exercises, ex, partner);
+    touch(); refresh(); scrollToCurrent();
+    toast("Superset verbunden", () => {
+      if (before) store.upsertRoutine(before);
+      unlinkSuperset(session.exercises, ex);
+      const at = (e) => (order.includes(e) ? order.indexOf(e) : order.length);
+      session.exercises.sort((a, b) => at(a) - at(b));
+      touch(); refresh();
+    });
+  }
+
+  async function unlinkExercise(ex) {
+    const { rt, slot } = slotOf(ex);
+    if (slot && supersetOf(rt.exercises, slot).length > 1) {
+      const act = await actionSheet("Superset auflösen", [
+        { label: "Nur heute", act: "today" }, { label: "Dauerhaft", act: "always" }]);
+      if (!act) return;
+      if (act === "always") { unlinkSuperset(rt.exercises, slot); store.upsertRoutine(rt); }
+    }
+    unlinkSuperset(session.exercises, ex);
+    touch(); refresh();
+    toast("Superset aufgelöst");
   }
 
   // Seilzug mit 1 oder 2 Rollen (bei 2 kommt nur das halbe Gewicht an).
@@ -1361,6 +1421,7 @@ function openSession(session, opts = {}) {
         store.upsertRoutine(rt);
       }
     }
+    if (ex.superset) picked.superset = ex.superset;
     session.exercises[ei] = picked;
     touch(); refresh();
     toast(`${ex.name} → ${picked.name}`, () => {
@@ -1422,15 +1483,25 @@ function openSession(session, opts = {}) {
       ex.sets = ex.skippedSets ?? []; delete ex.skippedSets; delete ex.skipped;
       touch(); refresh();
     } else if (act === "add-set") {
-      const base = workingSets(ex.sets).at(-1);
-      ex.sets.push({ id: crypto.randomUUID(), reps: base?.reps ?? 8, weight: base?.weight ?? 0, isWarmup: false, completed: false });
+      // Im Superset je ein Satz pro Übung; hat eine weniger Sätze, holt sie erst auf.
+      const group = supersetOf(session.exercises, ex);
+      const fewest = Math.min(...group.map((m) => workingSets(m.sets).length));
+      for (const m of group.filter((g) => workingSets(g.sets).length === fewest)) {
+        const base = workingSets(m.sets).at(-1);
+        m.sets.push({ id: crypto.randomUUID(), reps: base?.reps ?? 8, weight: base?.weight ?? 0, isWarmup: false, completed: false });
+      }
       touch(); refresh();
     } else if (act === "warmups-live") {
       const later = ei > 0;
-      const gen = warmupTargets(topWorkingWeight(ex.sets), { later });
-      if (!gen.length) { alert("Für Körpergewichtsübungen (0 kg) gibt es keine prozentualen Aufwärmsätze."); return; }
-      const warm = gen.map((t) => ({ id: crypto.randomUUID(), reps: t.reps, weight: t.weight, isWarmup: true, completed: false }));
-      ex.sets = [...warm, ...ex.sets.filter((s) => !s.isWarmup)];
+      let any = false;
+      for (const m of supersetOf(session.exercises, ex)) {
+        const gen = warmupTargets(topWorkingWeight(m.sets), { later });
+        if (!gen.length) continue;
+        any = true;
+        const warm = gen.map((t) => ({ id: crypto.randomUUID(), reps: t.reps, weight: t.weight, isWarmup: true, completed: false }));
+        m.sets = [...warm, ...m.sets.filter((s) => !s.isWarmup)];
+      }
+      if (!any) { alert("Für Körpergewichtsübungen (0 kg) gibt es keine prozentualen Aufwärmsätze."); return; }
       touch(); refresh();
     } else if (act === "del-set-live") {
       const si = +t.dataset.set;
@@ -1743,14 +1814,12 @@ function pulleyChip(ex, ei, edit) {
 }
 
 function sessionBody(session, { edit = false, formOpen = false } = {}) {
-  // Erster offener Satz (in Übungsreihenfolge) = „jetzt dran“.
-  let cur = null;
-  for (let ei = 0; ei < session.exercises.length && !cur; ei++) {
-    const si = session.exercises[ei].sets.findIndex((s) => !s.completed);
-    if (si >= 0) cur = { ei, si };
-  }
+  // Erster offener Satz im Ablauf (Supersets im Wechsel) = „jetzt dran“.
+  const blocks = sessionBlocks(session.exercises);
+  const cur = edit ? null : blocks.flatMap((b) => b.rows).find((r) => !r.set.completed);
 
-  const exHtml = session.exercises.map((ex, ei) => {
+  const headHtml = (ex) => {
+    const ei = session.exercises.indexOf(ex);
     const menuBtn = edit ? "" : `<button class="mini-link" data-act="ex-menu" data-ex="${ei}" aria-label="Übung verschieben, tauschen, überspringen">⋯</button>`;
     if (ex.skipped) {
       return `<div class="ex-head skipped"><h3>${esc(ex.name)}</h3>
@@ -1759,30 +1828,41 @@ function sessionBody(session, { edit = false, formOpen = false } = {}) {
     }
     const last = store.lastSession(ex.exerciseId);
     const lastTxt = last ? "Zuletzt: " + setsTxt(last.logged.sets) + (last.logged.converted ? ` (umgerechnet auf ${pulleyTxt(last.logged)})` : "") : "";
-    const sets = ex.sets.map((s, si) => {
-      const isCur = cur && cur.ei === ei && cur.si === si;
-      return `
-      <div class="setrow ${s.completed ? "done" : ""} ${isCur && !edit ? "cur" : ""}">
-        <button class="check ${s.completed ? "on" : ""}" data-act="toggle" data-ex="${ei}" data-set="${si}">${s.completed ? "✓" : ""}</button>
-        ${setTag(s)}
-        <span class="spacer"></span>
-        <button class="setval" data-act="edit-set" data-ex="${ei}" data-set="${si}">
-          <b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b>${s.weight ? `<span class="unit">kg</span>` : ""}</button>
-        <button class="del-x" data-act="del-set-live" data-ex="${ei}" data-set="${si}" aria-label="Satz löschen">✕</button>
-      </div>`;
-    }).join("");
     const rtEx = store.exercise(ex.exerciseId);
     const note = rtEx?.note?.trim();
     const plan = edit ? "" : `<div class="sugg">${sessionPlan(session, ei)}</div>`;
     const tags = ex.adhoc ? `<span class="pill">nur heute</span>` : "";
-    return `<div class="ex-head ${cur && cur.ei === ei && !edit ? "cur-ex" : ""}"><h3>${esc(ex.name)}</h3>${tags}
+    return `<div class="ex-head ${cur?.ex === ex ? "cur-ex" : ""}"><h3>${esc(ex.name)}</h3>${tags}
         ${rtEx ? `<button class="mini-link" data-act="exprog" data-exid="${ex.exerciseId}" aria-label="Fortschritt anzeigen">📈</button>` : ""}${menuBtn}</div>
       ${note ? `<div class="ex-note">📝 ${esc(note)}</div>` : ""}
       ${plan}
       ${pulleyChip(ex, ei, edit)}
-      ${lastTxt && !edit ? `<div class="sub2" style="margin:-2px 16px 6px;color:var(--faint)">${esc(lastTxt)}</div>` : ""}
+      ${lastTxt && !edit ? `<div class="sub2" style="margin:-2px 16px 6px;color:var(--faint)">${esc(lastTxt)}</div>` : ""}`;
+  };
+
+  const rowHtml = ({ ex, set: s }, isSuper) => {
+    const ei = session.exercises.indexOf(ex), si = ex.sets.indexOf(s);
+    return `
+      <div class="setrow ${s.completed ? "done" : ""} ${cur?.set === s ? "cur" : ""}">
+        <button class="check ${s.completed ? "on" : ""}" data-act="toggle" data-ex="${ei}" data-set="${si}">${s.completed ? "✓" : ""}</button>
+        ${isSuper ? `<span class="super-name"><b>${esc(ex.name)}</b>${s.isWarmup || s.isDrop ? setTag(s) : ""}</span>`
+          : `${setTag(s)}<span class="spacer"></span>`}
+        <button class="setval" data-act="edit-set" data-ex="${ei}" data-set="${si}">
+          <b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b>${s.weight ? `<span class="unit">kg</span>` : ""}</button>
+        <button class="del-x" data-act="del-set-live" data-ex="${ei}" data-set="${si}" aria-label="Satz löschen">✕</button>
+      </div>`;
+  };
+
+  const exHtml = blocks.map(({ members, rows }) => {
+    const heads = members.map(headHtml).join("");
+    if (members[0].skipped) return heads;
+    const isSuper = members.length > 1, ei = session.exercises.indexOf(members[0]);
+    const sets = rows.map((r, i) =>
+      (isSuper && r.round !== rows[i - 1]?.round ? `<div class="super-round">${r.round ? `Runde ${r.round}` : "Aufwärmen"}</div>` : "") +
+      rowHtml(r, isSuper)).join("");
+    return `${isSuper ? `<div class="super-l">🔗 Superset · Pause erst nach jeder Runde</div>` : ""}${heads}
       <div class="modal-grp" style="margin-top:4px">${sets}
-        <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Satz hinzufügen</button>
+        <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ ${isSuper ? "Runde" : "Satz"} hinzufügen</button>
           <span class="spacer"></span>
           <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">🔥 Aufwärmen</button></div>
       </div>`;
@@ -1807,7 +1887,7 @@ function openSessionDetail(id) {
     `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
     (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">📝 ${esc(form.join(" · "))}</div></div>` : "") +
     s.exercises.map((ex) => `
-    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${ex.deload ? " · Deload" : ""}${ex.light && ex.sets.length ? " · leichter Tag" : ""}</div>
+    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${supersetOf(s.exercises, ex).filter((e) => e.sets.length).length > 1 ? " · 🔗 Superset" : ""}${ex.deload ? " · Deload" : ""}${ex.light && ex.sets.length ? " · leichter Tag" : ""}</div>
     ${ex.sets.length ? `<div class="card">${ex.sets.map((set) => `
       <div class="setrow">
         <span class="check ${set.completed ? "on" : ""}" style="cursor:default">${set.completed ? "✓" : ""}</span>
@@ -1948,6 +2028,13 @@ function openRoutineEdit(routine, isNew) {
     const f = inp.dataset.field;
     if (f === "rname") routine.name = inp.value;
     else if (f === "rotate") routine.exercises[+inp.dataset.ex].rotateEvery = +inp.value;
+    else if (f === "superset") {
+      const slot = routine.exercises[+inp.dataset.ex];
+      const partner = routine.exercises.find((x) => x.id === inp.value);
+      if (partner) linkSuperset(routine.exercises, slot, partner);
+      else unlinkSuperset(routine.exercises, slot);
+      refresh();
+    }
     else if (f === "ename") pick(+inp.dataset.ex).name = inp.value;
     else if (f === "enote") pick(+inp.dataset.ex).note = inp.value;
     else if (f === "inc") pick(+inp.dataset.ex).increment = num(inp.value);
@@ -2045,6 +2132,17 @@ function variantsHtml(slot, cur, ei) {
     (cur !== slot ? `<div class="setrow"><button class="btn-text" data-act="var-main" data-ex="${ei}">Als Hauptübung verwenden</button></div>` : "");
 }
 
+// Superset-Partner im Workout wählen (nur Übungen, die noch frei sind).
+function supersetHtml(routine, slot, ei) {
+  const partner = supersetOf(routine.exercises, slot).find((x) => x !== slot);
+  const free = routine.exercises.filter((x) => x !== slot && x.name &&
+    (x === partner || supersetOf(routine.exercises, x).length < 2));
+  if (!free.length) return "";
+  return `<div class="setrow"><span class="unit">🔗 Superset mit</span><span class="spacer"></span>
+    <select class="super-sel" data-field="superset" data-ex="${ei}"><option value="">–</option>${free.map((x) =>
+      `<option value="${x.id}" ${x === partner ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>`;
+}
+
 function editBody(routine, sel) {
   const ex = routine.exercises.map((slot, ei) => {
     const e = selectedVariant(slot, sel);
@@ -2083,6 +2181,7 @@ function editBody(routine, sel) {
         <span class="spacer"></span>
         <input class="w-kg" type="number" inputmode="decimal" step="0.25" value="${e.increment}" data-field="inc" data-ex="${ei}">
         <span class="unit">kg</span></div>
+      ${supersetHtml(routine, slot, ei)}
       <div class="setrow"><button class="btn-text btn-danger" data-act="del-ex" data-ex="${ei}">${slot.alts?.length ? "Diese Variante entfernen" : "Übung entfernen"}</button></div>
     </div>`;
   }).join("");

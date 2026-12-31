@@ -586,3 +586,11 @@ i.near { background: linear-gradient(to top, var(--orange) 50%, transparent 50%)
 @media (min-width: 760px) {
   button.rate-hero, .screen > .rate-hero { border-radius: var(--radius); width: 100%; margin: 0; }
 }
+
+/* Superset: gemeinsamer Block mit Runden */
+.super-l { padding: 20px 16px 0; font-size: 12px; font-weight: 700; color: var(--muted); }
+.super-l + .ex-head { padding-top: 8px; }
+.super-round { padding: 10px 16px 4px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.super-name { flex: 1; min-width: 0; }
+.super-name b { display: block; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setrow select.super-sel { min-width: 0; max-width: 60%; }
