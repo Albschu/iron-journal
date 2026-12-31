@@ -609,5 +609,6 @@ i.near { background: linear-gradient(to top, var(--orange) 50%, transparent 50%)
   .setrow.super-set { gap: 5px; padding: 6px 4px; }
   .super-set .setval { gap: 2px; padding: 9px 2px; }
   .super-set .setval b { font-size: 15px; }
-  .super-foot .btn-text { font-size: 14px; white-space: nowrap; }
+  .setrow.super-foot { gap: 4px; padding: 4px 8px; }
+  .super-foot .btn-text { font-size: 13px; padding: 10px 2px; white-space: nowrap; }
 }
