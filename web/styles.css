@@ -612,3 +612,54 @@ i.near { background: linear-gradient(to top, var(--orange) 50%, transparent 50%)
   .setrow.super-foot { gap: 4px; padding: 4px 8px; }
   .super-foot .btn-text { font-size: 13px; padding: 10px 2px; white-space: nowrap; }
 }
+
+/* Training im Fokus: aktuelle Übung groß, der Rest eine Zeile */
+.xts { display: grid; gap: 10px; margin-top: 14px; }
+.xt { background: var(--card); border: 1.5px solid var(--line); border-radius: 20px; min-width: 0; }
+.xt.open { border-color: var(--tint); padding: 14px; }
+.xt.slim { display: flex; align-items: center; min-height: 60px; }
+.xt.slim > .pulley { margin-right: 12px; }
+.xt.slim > .ex-head { flex: 1; min-width: 0; padding: 8px 14px; }
+.xt-row { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  background: none; border: none; color: inherit; text-align: left; cursor: pointer; }
+.xt-name { flex: 1; min-width: 0; font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xt-info { color: var(--muted); font-size: 13.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.xt.fin .xt-name { color: var(--muted); }
+.xt-head { display: flex; align-items: center; gap: 8px; }
+.xt-title { flex: 1; min-width: 0; padding: 0; background: none; border: none; color: inherit; text-align: left; cursor: pointer; }
+.xt-title h3 { margin: 0; font-size: 19px; line-height: 1.2; }
+.xt-head .mini-link { font-size: 22px; line-height: 1; color: var(--muted); padding: 6px 4px 10px; }
+.xt .sugg { margin: 4px 0 0; }
+.xt > .ex-note { margin: 4px 0 0; }
+.pulley { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 38px; padding: 0 11px; border-radius: 12px;
+  background: var(--card2); border: 1px solid var(--line); color: var(--text); cursor: pointer; }
+.pulley b { font-size: 17px; }
+.pulley.two { background: var(--tint); color: var(--ink); }
+.xt-sets { display: grid; grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)); gap: 7px; margin-top: 12px; }
+.xt-set { min-width: 0; padding: 9px 2px; text-align: center; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 14px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.xt-set b { display: block; font-size: 19px; }
+.xt-set small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.xt-set.done { background: rgba(198, 242, 78, 0.12); border-color: transparent; }
+.xt-set.done b { color: var(--green); }
+.xt-set.cur { border-color: var(--tint); }
+.xt-set.add { border-style: dashed; background: none; color: var(--muted); font-size: 18px; }
+.xt-big { display: flex; justify-content: center; align-items: baseline; gap: 16px; width: 100%; padding: 18px 0 14px;
+  background: none; border: none; color: var(--muted); font-size: 16px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.xt-big b { font-size: 44px; font-weight: 800; color: var(--text); letter-spacing: -1px; }
+.xt-big i { font-style: normal; font-size: 20px; }
+.xt-go { display: block; width: 100%; padding: 17px 12px; border: none; border-radius: 16px; background: var(--green); color: var(--ink);
+  font-size: 18px; font-weight: 800; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xt-go:active { transform: scale(0.98); }
+.xts + .xt-go { margin-top: 14px; }
+.xt .modal-grp.super { margin: 10px -6px 0; background: var(--bg); }
+.xt .super-col { flex-wrap: wrap; justify-content: space-between; }
+.xt .super-col b { flex: 1 0 100%; }
+.xt .super-col .pulley { height: 32px; padding: 0 8px; }
+.xt .super-col .pulley b { flex: none; font-size: 15px; }
+.xt .super-col .mini-link { margin-left: auto; }
+.np-more { display: flex; justify-content: center; gap: 28px; }
+.xt.open { scroll-margin-top: 84px; }
+.modal-grp.super + .xt-go, .ex-note + .xt-go, .sugg + .xt-go, .sub2 + .xt-go { margin-top: 12px; }
+.super-foot .btn-text { white-space: nowrap; font-size: 15px; }
+@media (max-width: 370px) { .super-foot .btn-text { font-size: 13px; } }
