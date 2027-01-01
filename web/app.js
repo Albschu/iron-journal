@@ -87,7 +87,7 @@ function statusDetail(st) {
       return "Sobald du diese Übung trainierst, prüft die App, ob du dich steigerst.";
     case "progressing":
       return st.delta > 0.01
-        ? `Stärker als zuletzt (+${fmtWeight(st.delta)} e1RM). Weiter so 💪`
+        ? `Stärker als zuletzt (+${fmtWeight(st.delta)} e1RM).`
         : "Basis erfasst – ab jetzt zählt jede Steigerung.";
     case "maintaining":
       return "Gleich stark wie zuletzt – nächstes Mal +1 Wdh je Satz.";
@@ -122,7 +122,7 @@ function planLine(p, when = "Heute") {
   const kg = (v) => fmtWeight(v);
   const stepTxt = `${fmtWeightShort(p.step)} kg`;
   switch (p.kind) {
-    case "start": return `🎯 Erstes Mal: Gewicht so wählen, dass ${min}–${max} Wdh sauber gehen`;
+    case "start": return `Erstes Mal: Gewicht so wählen, dass ${min}–${max} Wdh sauber gehen`;
     case "up":    return `<b class="up">⬆ ${when} +${stepTxt} → ${kg(p.to)}</b> · Ziel ${min} Wdh`;
     case "down":  return `<b class="down">⬇ ${when} −${stepTxt} → ${kg(p.to)}</b> · Ziel ${min} Wdh`;
     case "deload": return `<b class="down">⤵ Deload ${when.toLowerCase()}: ${kg(p.to)}</b>`;
@@ -241,6 +241,26 @@ function openWhy(routineId, exerciseId, live = null) {
 }
 
 // Inline-SVGs für leere Zustände (statt system-abhängiger Emojis)
+// Einheitliche Liniensymbole für die Bedienung. Emojis bleiben dem Inhalt
+// vorbehalten (Tagesform), weil sie neben Text unruhig wirken.
+const ICONS = {
+  note: '<path d="M5 4h14v11l-5 5H5z"/><path d="M14 20v-5h5M8.5 9h7M8.5 12.5h4"/>',
+  flame: '<path d="M12 3c.5 3.5 5 5.5 5 10.5a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.3 1.8 2.5C10.5 8.500 10.800 5.500 12 3z"/>',
+  chart: '<path d="M3 17l6-6 4 4 8-8"/><path d="M16 7h5v5"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/>',
+  unlink: '<path d="M13 6l1-1a4 4 0 0 1 5.700 5.700l-2 2M11 18l-1 1a4 4 0 0 1-5.700-5.700l2-2M4 4l16 16"/>',
+  pulley: '<path d="M12 1.500v4"/><circle cx="12" cy="11" r="5.500"/><circle cx="12" cy="11" r="1.200" fill="currentColor"/><path d="M6.500 11v11M17.500 11v11"/>',
+  swap: '<path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/>',
+  later: '<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>',
+  skip: '<path d="M5 5l9 7-9 7zM18 5v14"/>',
+  repeat: '<path d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5"/>',
+  undo: '<path d="M4 9h10a5 5 0 0 1 0 10h-3M8 5L4 9l4 4"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.500"/><circle cx="12" cy="12" r=".8" fill="currentColor"/>',
+  cloud: '<path d="M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9.500a4.300 4.300 0 0 1-1 8.500z"/>',
+  save: '<path d="M12 4v11M7.500 10.500L12 15l4.500-4.500M5 20h14"/>',
+  load: '<path d="M12 15V4M7.500 8.500L12 4l4.500 4.500M5 20h14"/>',
+};
+const ico = (name) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 const ICO_DUMBBELL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 9v6M7 6.5v11M17 6.5v11M20 9v6M7 12h10"/></svg>`;
 const ICO_CLOCK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v4.5l3 2"/></svg>`;
 
@@ -289,7 +309,7 @@ function renderTraining() {
   const goalHtml = `<div class="goal">
       <span class="gdots">${dots}</span>
       <span class="gtxt">${goal.thisWeek}/${goal.goal} diese Woche${goal.met ? " ✓" : ""}</span>
-      ${goal.streak ? `<span class="gstreak">🔥 ${plural(goal.streak, "Woche", "Wochen")} in Folge</span>` : ""}
+      ${goal.streak ? `<span class="gstreak">${ico("flame")} ${plural(goal.streak, "Woche", "Wochen")} in Folge</span>` : ""}
     </div>`;
   const nextHtml = next && !draft ? `
     <button class="card next-up" data-action="start" data-i="${store.routines.indexOf(next)}">
@@ -418,9 +438,8 @@ function renderVerlauf() {
   const row = (s) => `
     <button class="row" data-action="session-detail" data-id="${s.id}">
       <span class="grow">
-        <div style="display:flex;justify-content:space-between"><h3>${esc(s.routineName)}</h3>
-          <span class="sub">${fmtDate(s.date)}</span></div>
-        <div class="sub2">${plural(sessionCompletedSetCount(s), "Satz", "Sätze")} · Volumen ${Math.round(sessionVolume(s))} kg${s.endDate ? ` · ${fmtDuration((new Date(s.endDate) - new Date(s.date)) / 1000)}` : ""}${(s.note?.trim() || s.tags?.length) ? " · 📝" : ""}</div>
+        <h3>${esc(s.routineName)}${s.note?.trim() ? ` ${ico("note")}` : ""}</h3>
+        <div class="sub">${fmtDate(s.date)}${s.endDate ? ` · ${fmtDuration((new Date(s.endDate) - new Date(s.date)) / 1000)}` : ""} · ${nf.format(Math.round(sessionVolume(s)))} kg</div>
       </span>${ratePill(ratings.get(s.id))}<span class="chev">›</span>
     </button>`;
 
@@ -455,7 +474,7 @@ function renderSteigerung() {
     <button class="row" data-action="progress" data-r="${r.id}" data-e="${ex.id}">
       <span class="grow">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h3>${esc(ex.name)}</h3>${statusPill(st, { r: r.id, e: ex.id })}</div>
-        <div class="sub2" style="color:var(--muted);margin-top:2px">${esc(statusDetail(st))}</div>
+        <div class="sub">${esc(statusDetail(st))}</div>
       </span><span class="chev">›</span>
     </button>`).join("");
 
@@ -686,8 +705,8 @@ function renderDashboard() {
       return `<button class="row" data-action="progress" data-r="${p.routineId}" data-e="${p.exerciseId}">
         ${badge}
         <span class="grow"><h3>${esc(p.name)}</h3>
-          <div class="sub2" style="color:var(--faint)">Top ${fmtWeight(p.top)} · ${relDate(p.date)}${p.fresh ? " · neuer Rekord" : ""}</div></span>
-        <span style="font-weight:800;font-size:16px;color:${color}">${nf.format(p.e1rm)} kg</span>
+          <div class="sub">${p.fresh ? "Neu · " : ""}${fmtWeight(p.top)} · ${relDate(p.date)}</div></span>
+        <span class="row-val">${nf.format(p.e1rm)} kg</span>
         <span class="chev">›</span></button>`;
     }).join("") + `</div>`;
   }
@@ -736,22 +755,22 @@ function dataCardHtml() {
     <div class="section-title">Einstellungen</div>
     <div class="card">
       <button class="row" data-action="week-goal"><span class="grow">
-        <h3 style="font-size:15px">🎯 Wochenziel</h3>
+        <h3>${ico("target")} Wochenziel</h3>
         <div class="sub2">${plural(store.settings.weekGoal, "Einheit", "Einheiten")} pro Woche</div></span><span class="chev">›</span></button>
     </div>
     <div class="section-title">Daten</div>
     <div class="card">
       <button class="row" data-action="gist"><span class="grow">
-        <h3 style="font-size:15px">☁ Automatisches Backup</h3>
+        <h3>${ico("cloud")} Automatisches Backup</h3>
         <div class="sub2" id="sync-status">${esc(syncStatusText())}</div></span><span class="chev">›</span></button>
       <button class="row" data-action="export"><span class="grow">
-        <h3 style="font-size:15px">⬇ Backup exportieren</h3>
+        <h3>${ico("save")} Backup exportieren</h3>
         <div class="sub2">Alle Workouts & Verlauf als JSON-Datei sichern</div></span></button>
       <button class="row" data-action="import"><span class="grow">
-        <h3 style="font-size:15px">⬆ Backup importieren</h3>
+        <h3>${ico("load")} Backup importieren</h3>
         <div class="sub2">Ersetzt die aktuellen Daten durch ein Backup</div></span></button>
       <button class="row" data-action="update"><span class="grow">
-        <h3 style="font-size:15px">↻ Nach Update suchen</h3>
+        <h3>${ico("repeat")} Nach Update suchen</h3>
         <div class="sub2" id="app-version"></div></span></button>
     </div>`;
 }
@@ -986,10 +1005,24 @@ function openSheet(html, { onClose } = {}) {
   const wrap = document.createElement("div");
   toastEl?.remove();          // Hinweis nicht über die Knöpfe legen
   wrap.className = "sheet-wrap";
-  wrap.innerHTML = `<div class="sheet-back"></div><div class="sheet">${html}</div>`;
+  wrap.innerHTML = `<div class="sheet-back"></div><div class="sheet"><div class="sheet-grab"></div>${html}</div>`;
   document.body.appendChild(wrap);
   const close = () => { wrap.remove(); onClose && onClose(); };
   wrap.querySelector(".sheet-back").onclick = close;
+  // Am Griff oder Titel nach unten ziehen schließt das Sheet.
+  const sheet = wrap.querySelector(".sheet");
+  let y0 = null, dy = 0;
+  sheet.addEventListener("touchstart", (e) => {
+    y0 = e.target.closest(".sheet-grab, .sheet-title") ? e.touches[0].clientY : null; dy = 0;
+  }, { passive: true });
+  sheet.addEventListener("touchmove", (e) => {
+    if (y0 === null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    sheet.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  const release = () => { if (y0 === null) return; y0 = null; if (dy > 90) close(); else sheet.style.transform = ""; };
+  sheet.addEventListener("touchend", release);
+  sheet.addEventListener("touchcancel", release);
   return { el: wrap.querySelector(".sheet"), close };
 }
 
@@ -999,7 +1032,7 @@ function actionSheet(title, items) {
     let picked = null;
     const sh = openSheet(`<div class="sheet-title">${esc(title)}</div>
       <div class="sheet-list">${items.map((it) =>
-        `<button class="sheet-item ${it.danger ? "btn-danger" : ""}" data-pick="${it.act}">${esc(it.label)}</button>`).join("")}</div>
+        `<button class="sheet-item ${it.danger ? "btn-danger" : ""}" data-pick="${it.act}"><span>${esc(it.label)}</span>${it.icon ? ico(it.icon) : ""}</button>`).join("")}</div>
       <button class="sheet-item sheet-cancel" data-pick="">Abbrechen</button>`,
       { onClose: () => resolve(picked) });
     sh.el.addEventListener("click", (e) => {
@@ -1119,7 +1152,7 @@ function openSession(session, opts = {}) {
   // Nach dem Abhaken zum nächsten offenen Satz scrollen.
   function scrollToCurrent() {
     const cur = body.querySelector(".xt.open") ?? body.querySelector(".setrow.cur");
-    if (cur) cur.scrollIntoView({ behavior: "smooth", block: cur.matches(".xt") ? "start" : "center" });
+    if (cur) cur.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: cur.matches(".xt") ? "start" : "center" });
   }
 
   // -- Live-Statuszeile (Dauer · Sätze · Volumen) + Fortschrittsbalken --
@@ -1134,7 +1167,7 @@ function openSession(session, opts = {}) {
       sum + e.sets.filter((s) => s.completed && !s.isWarmup)
         .reduce((n, s) => n + s.reps * effectiveWeight(s.weight, e), 0), 0);
     el.querySelector(".ss-txt").innerHTML =
-      `⏱ ${fmtClock(secs)} &nbsp;·&nbsp; ${done}/${total} Sätze &nbsp;·&nbsp; ${Math.round(doneVol)} kg`;
+      `${fmtClock(secs)} &nbsp;·&nbsp; ${done}/${total} Sätze &nbsp;·&nbsp; ${Math.round(doneVol)} kg`;
     el.querySelector(".prog i").style.width = total ? `${Math.round((done / total) * 100)}%` : "0";
   }
   if (!edit) statsInterval = setInterval(refreshStats, 1000);
@@ -1315,14 +1348,14 @@ function openSession(session, opts = {}) {
     const ex = session.exercises[ei];
     const group = supersetOf(session.exercises, ex);
     const act = await actionSheet(ex.name, [
-      group.length > 1 ? { label: "🔗 Superset auflösen", act: "unlink" }
-        : { label: "🔗 Superset mit anderer Übung", act: "link" },
-      ...(session.exercises.slice(ei + 1).some((e) => !group.includes(e)) ? [{ label: "⤓ Später machen (ans Ende)", act: "later" }] : []),
-      { label: "🔥 Aufwärmsätze hinzufügen", act: "warmup" },
-      ...(store.exercise(ex.exerciseId) ? [{ label: "📈 Fortschritt anzeigen", act: "progress" }] : []),
-      { label: "◎ Seilzug: 1 oder 2 Rollen", act: "pulleys" },
-      { label: "⇄ Gegen andere Übung tauschen", act: "swap" },
-      { label: "⤼ Heute überspringen", act: "skip", danger: true },
+      group.length > 1 ? { label: "Superset auflösen", icon: "unlink", act: "unlink" }
+        : { label: "Superset mit anderer Übung", icon: "link", act: "link" },
+      ...(session.exercises.slice(ei + 1).some((e) => !group.includes(e)) ? [{ label: "Später machen (ans Ende)", icon: "later", act: "later" }] : []),
+      { label: "Aufwärmsätze hinzufügen", icon: "flame", act: "warmup" },
+      ...(store.exercise(ex.exerciseId) ? [{ label: "Fortschritt anzeigen", icon: "chart", act: "progress" }] : []),
+      { label: "Seilzug: 1 oder 2 Rollen", icon: "pulley", act: "pulleys" },
+      { label: "Gegen andere Übung tauschen", icon: "swap", act: "swap" },
+      { label: "Heute überspringen", icon: "skip", act: "skip", danger: true },
     ]);
     if (act === "later") {
       if (group.some((e) => e.id === openId)) openId = null;
@@ -1422,7 +1455,7 @@ function openSession(session, opts = {}) {
     const act = await actionSheet(`${ex.name}: Rollen am Seilzug`, [
       { label: `1 Rolle – volles Gewicht${mark(1)}`, act: "1" },
       { label: `2 Rollen – halbes Gewicht${mark(2)}`, act: "2" },
-      ...(canFix ? [{ label: `↺ Früher waren es ${ex.pulleys === 2 ? "1 Rolle" : "2 Rollen"}`, act: "fix" }] : []),
+      ...(canFix ? [{ icon: "undo", label: `Früher waren es ${ex.pulleys === 2 ? "1 Rolle" : "2 Rollen"}`, act: "fix" }] : []),
     ]);
     if (act === "fix") { await fixPastPulleys(ex, before); return; }
     if (!act || +act === ex.pulleys) return;
@@ -1496,8 +1529,8 @@ function openSession(session, opts = {}) {
       const act = await actionSheet(`${ex.name} → ${picked.name}`, [
         { label: "Nur heute", act: "today" },
         ...(rotating ? [] : [{ label: "Dauerhaft ersetzen", act: "forever" }]),
-        { label: rotating ? "🔁 In den automatischen Wechsel aufnehmen"
-          : `🔁 Automatisch abwechseln (alle ${DEFAULT_ROTATE} Einheiten)`, act: "rotate" },
+        { label: rotating ? "In den automatischen Wechsel aufnehmen"
+          : `Automatisch abwechseln (alle ${DEFAULT_ROTATE} Einheiten)`, act: "rotate" },
       ]);
       if (!act) return;
       if (act !== "today") {
@@ -1644,7 +1677,7 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDel
       <button class="btn btn-ghost" data-ok="0">Übernehmen</button>
       <button class="btn btn-tint" data-ok="1">✓ Abhaken</button>
     </div>
-    <div class="np-more">${onUncheck ? `<button class="btn-text" data-uncheck>↺ Haken entfernen</button>` : ""}
+    <div class="np-more">${onUncheck ? `<button class="btn-text" data-uncheck>Haken entfernen</button>` : ""}
       ${onDelete ? `<button class="btn-text btn-danger" data-del>Satz löschen</button>` : ""}</div>`);
   const el = sh.el;
   const paint = () => {
@@ -1841,7 +1874,7 @@ function dayformHtml(session, open = false, withForm = false) {
   const form = session.form && session.form !== "top" ? FORMS[session.form]?.label : "";
   const summary = [form, ...tags, session.note?.trim()].filter(Boolean).join(" · ");
   return `<div class="dayform ${open ? "open" : ""}">
-    <button class="dayform-head" data-act="note-toggle"><span>📝 Tagesform</span>
+    <button class="dayform-head" data-act="note-toggle"><span>Tagesform</span>
       <span class="dayform-sum">${summary ? esc(summary) : "Wie fühlst du dich heute?"}</span></button>
     <div class="dayform-body">
       ${withForm ? `<div class="seg" style="margin-bottom:10px">${Object.entries(FORMS).map(([k, f]) =>
@@ -1875,10 +1908,10 @@ function sessionPlan(session, ei) {
   const slot = routineOf(rtEx.id).exercises.find((x) => variantsOf(x).includes(rtEx));
   const rot = rotationState(slot, store.sessions);
   if (rot.every && rot.active === rtEx) {
-    html += `<br>🔁 ${rot.every > 1 ? `Einheit ${rot.position} von ${rot.every} · danach` : "Nächstes Mal:"} ${esc(rot.next.name)}`;
+    html += `<br>${ico("repeat")} ${rot.every > 1 ? `Einheit ${rot.position} von ${rot.every} · danach` : "Nächstes Mal:"} ${esc(rot.next.name)}`;
   }
   const live = store.progressionStatus(rtEx, session);
-  if (live.kind === "readyToIncrease") html += `<br><b class="up">🎉 Alle Sätze oben – nächstes Mal ${fmtWeight(live.suggested)}</b>`;
+  if (live.kind === "readyToIncrease") html += `<br><b class="up">Alle Sätze oben – nächstes Mal ${fmtWeight(live.suggested)}</b>`;
   return html;
 }
 
@@ -1899,21 +1932,20 @@ function pulleyTxt(ex) {
 
 // Knopf mit der Rollenzahl; bei 2 Rollen steht die echte Last dabei.
 function pulleyChip(ex, ei, edit) {
-  if (!ex.pulleys && !edit) return "";
+  if (!ex.pulleys && (!edit || !(CABLE.test(ex.name) || store.exercise(ex.exerciseId)?.pulleys))) return "";
   const top = topWorkingWeight(ex.sets);
   if (!ex.pulleys && !top) return "";
   const txt = !ex.pulleys ? "Rollen angeben"
     : pulleyTxt(ex) + (ex.pulleys === 2 && top ? ` · echte Last ${fmtWeight(effectiveWeight(top, ex))}` : "");
-  return `<div style="margin:0 16px 8px"><button class="chip ${ex.pulleys ? "on" : ""}" data-act="pulleys" data-ex="${ei}">◎ ${txt}</button></div>`;
+  return `<div style="margin:0 16px 8px"><button class="chip ${ex.pulleys ? "on" : ""}" data-act="pulleys" data-ex="${ei}">${ico("pulley")} ${txt}</button></div>`;
 }
 
 // Rollen-Schalter: bei Seilzug-Übungen direkt sichtbar, sonst über „⋯“.
 const CABLE = /latzug|lat pull|überzug|face ?pull|kabel|seil|cable|pushdown|trizepsdrück/i;
-const ICO_PULLEY = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 1.5v4"/><circle cx="12" cy="11" r="5.5"/><circle cx="12" cy="11" r="1.2" fill="currentColor"/><path d="M6.5 11v11M17.5 11v11"/></svg>`;
 function pulleyToggle(ex, ei) {
   if (!ex.pulleys && !CABLE.test(ex.name)) return "";
   const n = pulleysOf(ex);
-  return `<button class="pulley ${n === 2 ? "two" : ""}" data-act="pulley-toggle" data-ex="${ei}" aria-label="${pulleyTxt(ex)}, antippen zum Wechseln">${ICO_PULLEY}<b>${n}</b></button>`;
+  return `<button class="pulley ${n === 2 ? "two" : ""}" data-act="pulley-toggle" data-ex="${ei}" aria-label="${pulleyTxt(ex)}, antippen zum Wechseln">${ico("pulley")}<b>${n}</b></button>`;
 }
 
 function sessionBody(session, { edit = false, formOpen = false, superInfo = false, openId = null } = {}) {
@@ -1939,8 +1971,8 @@ function sessionBody(session, { edit = false, formOpen = false, superInfo = fals
     const plan = edit ? "" : `<div class="sugg">${sessionPlan(session, ei)}</div>`;
     const tags = ex.adhoc ? `<span class="pill">nur heute</span>` : "";
     return `<div class="ex-head ${cur?.ex === ex ? "cur-ex" : ""}"><h3>${esc(ex.name)}</h3>${tags}
-        ${rtEx ? `<button class="mini-link" data-act="exprog" data-exid="${ex.exerciseId}" aria-label="Fortschritt anzeigen">📈</button>` : ""}${menuBtn}</div>
-      ${note ? `<div class="ex-note">📝 ${esc(note)}</div>` : ""}
+        ${rtEx ? `<button class="mini-link" data-act="exprog" data-exid="${ex.exerciseId}" aria-label="Fortschritt anzeigen">${ico("chart")}</button>` : ""}${menuBtn}</div>
+      ${note ? `<div class="ex-note">${ico("note")} ${esc(note)}</div>` : ""}
       ${plan}
       ${edit ? pulleyChip(ex, ei, edit) : ""}
       ${lastTxt && !edit ? `<div class="sub2" style="margin:-2px 16px 6px;color:var(--faint)">${esc(lastTxt)}</div>` : ""}`;
@@ -1971,15 +2003,15 @@ function sessionBody(session, { edit = false, formOpen = false, superInfo = fals
         <button class="setval" data-act="edit-set" ${at}>${s.isDrop ? "↘ " : ""}<b>${s.reps}</b><span class="times">×</span><b>${fmtWeightShort(s.weight)}</b></button></div>`;
     };
     const lines = [...new Set(rows.map((r) => r.round))].map((n) => `<div class="super-row">
-      <span class="super-n">${n || "🔥"}</span>${members.map((ex) =>
+      <span class="super-n">${n || ico("flame")}</span>${members.map((ex) =>
         `<div class="super-cell">${rows.filter((r) => r.round === n && r.ex === ex).map(cell).join("")}</div>`).join("")}</div>`).join("");
     const ei = idx(members[0]);
-    return `${edit ? `<div class="super-l">🔗 Superset</div>` : ""}
+    return `${edit ? `<div class="super-l">Superset</div>` : ""}
       <div class="modal-grp super">
         <div class="super-row super-head"><span class="super-n"></span>${cols}</div>
         ${lines}
         <div class="setrow super-foot"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Runde</button>
-          <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">🔥 Aufwärmen</button>
+          <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">Aufwärmen</button>
           ${edit ? "" : `<button class="btn-text" data-act="super-info" aria-expanded="${superInfo}">Hinweise ${superInfo ? "▴" : "▾"}</button>`}</div>
       </div>${superInfo || edit ? members.map(headHtml).join("") : ""}`;
   };
@@ -2009,13 +2041,13 @@ function sessionBody(session, { edit = false, formOpen = false, superInfo = fals
       : w ? `${sets.length} × ${fmtWeight(w)}` : plural(sets.length, "Satz", "Sätze");
     return `<div class="xt slim ${fin ? "fin" : ""}">
       <button class="xt-row" data-act="open-ex" data-ex="${ei}">${fin ? `<span class="check on">✓</span>` : ""}
-        <span class="xt-name">${members.length > 1 ? "🔗 " : ""}${esc(members.map((m) => m.name).join(" + "))}</span>
+        <span class="xt-name">${members.length > 1 ? ico("link") + " " : ""}${esc(members.map((m) => m.name).join(" + "))}</span>
         <span class="xt-info">${info}</span></button>${fin || members.length > 1 ? "" : pulleyToggle(members[0], ei)}</div>`;
   };
 
   const openHtml = ({ members, rows }) => {
     if (members.length > 1) return `<div class="xt open">
-      <button class="xt-title" data-act="open-ex" data-ex="${session.exercises.indexOf(members[0])}"><h3>🔗 Superset</h3></button>
+      <button class="xt-title" data-act="open-ex" data-ex="${session.exercises.indexOf(members[0])}"><h3>Superset</h3></button>
       ${superHtml(members, rows)}${goHtml()}</div>`;
     const ex = members[0], ei = session.exercises.indexOf(ex);
     const note = store.exercise(ex.exerciseId)?.note?.trim();
@@ -2025,16 +2057,16 @@ function sessionBody(session, { edit = false, formOpen = false, superInfo = fals
       <div class="xt-head"><button class="xt-title" data-act="open-ex" data-ex="${ei}"><h3>${esc(ex.name)}</h3></button>
         ${pulleyToggle(ex, ei)}<button class="mini-link" data-act="ex-menu" data-ex="${ei}" aria-label="Mehr zu ${esc(ex.name)}">⋯</button></div>
       <div class="sugg">${plan}</div>
-      ${note ? `<div class="ex-note">📝 ${esc(note)}</div>` : ""}
+      ${note ? `<div class="ex-note">${ico("note")} ${esc(note)}</div>` : ""}
       <div class="xt-sets">${rows.map(({ set: s }, si) => `<button class="xt-set ${s.completed ? "done" : ""} ${cur?.set === s ? "cur" : ""}"
-          data-act="edit-set" data-ex="${ei}" data-set="${si}"><b>${s.isWarmup ? "🔥" : s.isDrop ? "↘" : ""}${s.reps}</b><small>${fmtWeight(s.weight)}</small></button>`).join("")}
+          data-act="edit-set" data-ex="${ei}" data-set="${si}"><b>${s.isWarmup ? ico("flame") : s.isDrop ? "↘" : ""}${s.reps}</b><small>${s.weight ? fmtWeight(s.weight) : "Wdh"}</small></button>`).join("")}
         <button class="xt-set add" data-act="add-set" data-ex="${ei}" aria-label="Satz hinzufügen">＋</button></div>
       ${goHtml()}</div>`;
   };
 
   const exHtml = !edit ? `<div class="xts">${blocks.map((b) =>
       b.members[0].skipped ? `<div class="xt slim">${headHtml(b.members[0])}</div>` : b === focus ? openHtml(b) : slimHtml(b)).join("")}</div>` +
-      (blocks.some((b) => b.rows.length) && !blocks.some(nextOpen) ? `<button class="xt-go" data-act="finish">🏁 Training abschließen</button>` : "")
+      (blocks.some((b) => b.rows.length) && !blocks.some(nextOpen) ? `<button class="xt-go" data-act="finish">Training abschließen</button>` : "")
     : blocks.map(({ members, rows }) => {
     if (members.length > 1) return superHtml(members, rows);
     if (members[0].skipped) return headHtml(members[0]);
@@ -2043,7 +2075,7 @@ function sessionBody(session, { edit = false, formOpen = false, superInfo = fals
       <div class="modal-grp" style="margin-top:4px">${rows.map(rowHtml).join("")}
         <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Satz hinzufügen</button>
           <span class="spacer"></span>
-          <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">🔥 Aufwärmen</button></div>
+          <button class="btn-text warm-add" data-act="warmups-live" data-ex="${ei}">Aufwärmen</button></div>
       </div>`;
   }).join("");
 
@@ -2064,17 +2096,15 @@ function openSessionDetail(id) {
   const rating = store.rateSession(s);
   const body = (rating ? rateHero(rating, s, s.routineName) + rateList(rating) : "") +
     `<div class="section-title">${esc(s.routineName)}<span class="st-sub">${esc(meta)}</span></div>` +
-    (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">📝 ${esc(form.join(" · "))}</div></div>` : "") +
-    s.exercises.map((ex) => `
-    <div class="section-title">${esc(ex.name)}${ex.skipped ? " · übersprungen" : !ex.sets.length ? " · nicht gemacht" : ""}${ex.pulleys && ex.sets.length ? ` · ${pulleyTxt(ex)}` : ""}${supersetOf(s.exercises, ex).filter((e) => e.sets.length).length > 1 ? " · 🔗 Superset" : ""}${ex.deload ? " · Deload" : ""}${ex.light && ex.sets.length ? " · leichter Tag" : ""}</div>
-    ${ex.sets.length ? `<div class="card">${ex.sets.map((set) => `
-      <div class="setrow">
-        <span class="check ${set.completed ? "on" : ""}" style="cursor:default">${set.completed ? "✓" : ""}</span>
-        ${setTag(set)}
-        <span class="spacer"></span>
-        <span>${set.reps} × ${fmtWeight(set.weight)}</span>
-      </div>`).join("")}</div>` : ""}`).join("") +
-    `<div style="margin-top:24px"><button class="btn btn-block btn-ghost" id="edit">✎ Einheit bearbeiten</button></div>
+    (form.length ? `<div class="card"><div class="ex-note" style="margin:12px 16px">${ico("note")} ${esc(form.join(" · "))}</div></div>` : "") +
+    `<div class="card">${s.exercises.map((ex) => {
+      const info = [ex.skipped ? "übersprungen" : !ex.sets.length ? "nicht gemacht" : "", ex.pulleys && ex.sets.length ? pulleyTxt(ex) : "",
+        supersetOf(s.exercises, ex).filter((e) => e.sets.length).length > 1 ? "Superset" : "", ex.deload ? "Deload" : "",
+        ex.light && ex.sets.length ? "leichter Tag" : ""].filter(Boolean).join(" · ");
+      return `<div class="sd-row"><div><b>${esc(ex.name)}</b>${info ? `<span>${info}</span>` : ""}</div>
+        <div class="sd-sets">${ex.sets.map((x) => `<span class="${x.completed ? "" : "open"}">${x.isWarmup ? ico("flame") : x.isDrop ? "↘" : ""}${x.reps} × ${fmtWeight(x.weight)}</span>`).join("")}</div></div>`;
+    }).join("")}</div>` +
+    `<div style="margin-top:24px"><button class="btn btn-block btn-ghost" id="edit">Einheit bearbeiten</button></div>
      <div style="margin-top:10px"><button class="btn btn-block btn-text btn-danger" id="del">Einheit löschen</button></div>`;
   const modal = openModal(fmtDate(s.date), body, { single: true });
   modal.body.querySelector("#edit").onclick = () => {
@@ -2100,7 +2130,7 @@ function openProgress(routineId, exerciseId) {
       const bestEver = Math.max(...rms);
       const lastRm = rms[rms.length - 1];
       rmHtml = `<div class="row" style="border:none;cursor:default">
-        <span class="grow"><h3 style="font-size:15px">💪 Geschätztes 1RM (Epley)</h3>
+        <span class="grow"><h3 style="font-size:15px">Geschätztes 1RM (Epley)</h3>
         <div class="sub">Aktuell ${nf.format(lastRm)} kg · Bestwert ${nf.format(bestEver)} kg</div></span></div>`;
     }
 
@@ -2144,14 +2174,14 @@ function openProgress(routineId, exerciseId) {
       <span class="grow">${statusPill(st)}
         <div class="sub" style="margin-top:4px">${esc(statusDetail(st))}</div></span></div>`;
     const deloadBtn = (st.kind === "deloadSuggested" || st.kind === "stalled")
-        ? `<div class="setrow"><button class="btn-text" id="deload" style="color:#ff7461;font-weight:700">⤵ Deload einplanen (−10 % nächste Einheit)</button></div>`
+        ? `<div class="setrow"><button class="btn-text" id="deload" style="color:#ff7461;font-weight:700">Deload einplanen (−10 %)</button></div>`
         : st.kind === "deloadPlanned"
           ? `<div class="setrow"><button class="btn-text" id="undeload">Deload zurücknehmen</button></div>`
           : "";
     return `${planSection(ex)}
       <div class="section-title">Status</div>
       <div class="card">${statusBlock}${deloadBtn}${rmHtml}
-        <div class="setrow"><button class="btn-text" id="adjust">⚙ Gewicht fürs nächste Mal selbst festlegen</button></div></div>
+        <div class="setrow"><button class="btn-text" id="adjust">Gewicht selbst festlegen</button></div></div>
       ${hist.length >= 2 ? whySection(exerciseId) : ""}
       ${charts}${table}`;
   }
@@ -2194,13 +2224,14 @@ function selectedVariant(slot, sel) {
 
 function openRoutineEdit(routine, isNew) {
   const sel = new Map();
+  const open = new Set(isNew ? routine.exercises.map((e) => e.id) : []);   // aufgeklappte Übungen
   const pick = (ei) => selectedVariant(routine.exercises[ei], sel);
-  const modal = openModal(isNew ? "Neues Workout" : "Bearbeiten", editBody(routine, sel), {
+  const modal = openModal(isNew ? "Neues Workout" : "Bearbeiten", editBody(routine, sel, open), {
     doneLabel: "Sichern",
     onDone: () => store.upsertRoutine(routine),
   });
   const body = modal.body;
-  const refresh = () => { body.innerHTML = editBody(routine, sel); };
+  const refresh = () => { body.innerHTML = editBody(routine, sel, open); };
 
   body.addEventListener("input", (e) => {
     const inp = e.target.closest("input, textarea, select"); if (!inp) return;
@@ -2232,7 +2263,12 @@ function openRoutineEdit(routine, isNew) {
     const t = e.target.closest("[data-act]"); if (!t) return;
     const act = t.dataset.act, ei = +t.dataset.ex;
     const slot = routine.exercises[ei], ex = slot && pick(ei);
-    if (act === "warm") { const tg = ex.targets[+t.dataset.t]; tg.isWarmup = !tg.isWarmup; refresh(); }
+    if (act === "fold") {
+      const ids = variantsOf(slot).map((v) => v.id);
+      if (ids.some((id) => open.has(id))) ids.forEach((id) => open.delete(id)); else open.add(slot.id);
+      refresh();
+    }
+    else if (act === "warm") { const tg = ex.targets[+t.dataset.t]; tg.isWarmup = !tg.isWarmup; refresh(); }
     else if (act === "del-set") { ex.targets.splice(+t.dataset.t, 1); refresh(); }
     else if (act === "add-set") { const l = ex.targets.filter((t) => !t.isWarmup).at(-1); ex.targets.push(mkTarget(l?.reps ?? 8, l?.weight ?? 0)); refresh(); }
     else if (act === "warmups") {
@@ -2258,7 +2294,7 @@ function openRoutineEdit(routine, isNew) {
       const v = makeVariant(slot, name);
       addVariant(slot, v); sel.set(slot.id, v.id); refresh();
     }
-    else if (act === "add-ex") { routine.exercises.push(mkExercise("", [mkTarget(8, 0)])); refresh(); }
+    else if (act === "add-ex") { const n = mkExercise("", [mkTarget(8, 0)]); routine.exercises.push(n); open.add(n.id); refresh(); }
     else if (act === "del-routine") {
       const idx = store.routines.findIndex((r) => r.id === routine.id);
       const backup = idx >= 0 ? store.routines[idx] : null;
@@ -2305,7 +2341,7 @@ function variantsHtml(slot, cur, ei) {
   const every = slot.rotateEvery ?? 0;
   return `<div class="setrow"><div class="chips var-chips">${chips}
       <button class="chip" data-act="var-add" data-ex="${ei}">＋ Variante</button></div></div>` +
-    (all.length > 1 ? `<div class="setrow"><span class="unit">🔁 Automatisch wechseln</span><span class="spacer"></span>
+    (all.length > 1 ? `<div class="setrow"><span class="unit">Automatisch wechseln</span><span class="spacer"></span>
       <select data-field="rotate" data-ex="${ei}">${ROTATE_OPTIONS.map(([n, l]) =>
         `<option value="${n}" ${n === every ? "selected" : ""}>${l}</option>`).join("")}</select></div>` : "") +
     (cur !== slot ? `<div class="setrow"><button class="btn-text" data-act="var-main" data-ex="${ei}">Als Hauptübung verwenden</button></div>` : "");
@@ -2317,18 +2353,24 @@ function supersetHtml(routine, slot, ei) {
   const free = routine.exercises.filter((x) => x !== slot && x.name &&
     (x === partner || supersetOf(routine.exercises, x).length < 2));
   if (!free.length) return "";
-  return `<div class="setrow"><span class="unit">🔗 Superset mit</span><span class="spacer"></span>
+  return `<div class="setrow"><span class="unit">Superset mit</span><span class="spacer"></span>
     <select class="super-sel" data-field="superset" data-ex="${ei}"><option value="">–</option>${free.map((x) =>
       `<option value="${x.id}" ${x === partner ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>`;
 }
 
-function editBody(routine, sel) {
+function editBody(routine, sel, open) {
   const ex = routine.exercises.map((slot, ei) => {
     const e = selectedVariant(slot, sel);
+    const isOpen = variantsOf(slot).some((v) => open.has(v.id));
+    const work = e.targets.filter((t) => !t.isWarmup).length, range = repRange(e);
+    const partner = supersetOf(routine.exercises, slot).find((x) => x !== slot);
+    const head = `<button class="row fold" data-act="fold" data-ex="${ei}" aria-expanded="${isOpen}"><span class="grow"><h3>${esc(e.name || "Neue Übung")}</h3>
+      <div class="sub">${plural(work, "Satz", "Sätze")} · ${range.min}–${range.max} Wdh${partner ? ` · Superset mit ${esc(partner.name)}` : ""}</div></span><span class="chev">›</span></button>`;
+    if (!isOpen) return `<div class="modal-grp">${head}</div>`;
     const targets = e.targets.map((t, ti) => `
       <div class="setrow">
         <button class="check ${t.isWarmup ? "won" : ""}" data-act="warm" data-ex="${ei}" data-t="${ti}"
-          title="Aufwärmsatz umschalten">${t.isWarmup ? "🔥" : ""}</button>
+          aria-label="Aufwärmsatz umschalten">${t.isWarmup ? ico("flame") : ""}</button>
         <span class="spacer"></span>
         <span class="numwrap">
           <input class="w-reps" type="number" inputmode="numeric" value="${t.reps}" data-ex="${ei}" data-t="${ti}" data-field="reps">
@@ -2338,7 +2380,7 @@ function editBody(routine, sel) {
         </span>
         <button class="del-x" data-act="del-set" data-ex="${ei}" data-t="${ti}" aria-label="Satz löschen">✕</button>
       </div>`).join("");
-    return `<div class="modal-grp">
+    return `<div class="modal-grp">${head}
       ${variantsHtml(slot, e, ei)}
       <div class="setrow"><input type="text" style="width:100%;font-weight:650" placeholder="Übungsname"
         value="${esc(e.name)}" data-field="ename" data-ex="${ei}"></div>
@@ -2347,10 +2389,8 @@ function editBody(routine, sel) {
       ${targets}
       <div class="setrow"><button class="btn-text" data-act="add-set" data-ex="${ei}">＋ Arbeitssatz</button>
         <span class="spacer"></span>
-        <button class="btn-text warm-add" data-act="warmups" data-ex="${ei}">🔥 Aufwärmen</button></div>
-      <div class="row-hint">🔥 Aufwärmsatz zählt nicht zum Fortschritt. „Aufwärmen“ erzeugt ${ei === 0
-        ? "die volle Rampe (40·60·80 %) für die erste Übung"
-        : "1 Einpendel-Satz (60 %) – spätere Übung, Muskulatur schon warm"}; danach frei anpassbar.</div>
+        <button class="btn-text warm-add" data-act="warmups" data-ex="${ei}">Aufwärmen</button></div>
+      <div class="row-hint">Kreis antippen macht einen Satz zum Aufwärmsatz; er zählt nicht zum Fortschritt.</div>
       <div class="setrow"><span class="unit">Wdh-Spanne</span>
         <span class="spacer"></span>
         <input class="w-reps" type="number" inputmode="numeric" value="${repRange(e).min}" data-field="rmin" data-ex="${ei}">
