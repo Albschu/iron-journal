@@ -1386,18 +1386,51 @@ function openSession(session, opts = {}) {
   async function choosePulleys(ei) {
     const ex = session.exercises[ei];
     const mark = (n) => (ex.pulleys === n ? " ✓" : "");
+    const before = store.history(ex.exerciseId).filter((h) => h.id !== session.id && new Date(h.date) < new Date(session.date));
+    // Steht alles davor auf derselben Rollenzahl, kann das ein Irrtum sein.
+    const canFix = ex.pulleys && before.length && before.every((h) => pulleysOf(h.raw) === ex.pulleys);
     const act = await actionSheet(`${ex.name}: Rollen am Seilzug`, [
       { label: `1 Rolle – volles Gewicht${mark(1)}`, act: "1" },
       { label: `2 Rollen – halbes Gewicht${mark(2)}`, act: "2" },
+      ...(canFix ? [{ label: `↺ Früher waren es ${ex.pulleys === 2 ? "1 Rolle" : "2 Rollen"}`, act: "fix" }] : []),
     ]);
+    if (act === "fix") { await fixPastPulleys(ex, before); return; }
     if (!act || +act === ex.pulleys) return;
     // Vergangene Einheit: nur richtigstellen, eingetragene Gewichte bleiben.
     if (edit) { ex.pulleys = +act; refresh(); return; }
     const first = !(store.exercise(ex.exerciseId) ?? ex).pulleys;
-    const undo = store.setPulleys(ex, +act);
+    // Die Auswahl gilt ab jetzt: Verlauf ohne Angabe zählt als 1 Rolle.
+    const past = first && before.length ? 1 : +act;
+    const undo = store.setPulleys(ex, +act, past);
     touch(); refresh();
-    toast(first ? `${pulleyTxt(ex)} – gilt auch für den bisherigen Verlauf`
-      : `${pulleyTxt(ex)} – offene Sätze umgerechnet`, () => { undo(); touch(); refresh(); });
+    toast(first && past === +act ? pulleyTxt(ex)
+      : `${pulleyTxt(ex)} – gilt ab jetzt, offene Sätze umgerechnet`, () => { undo(); touch(); refresh(); });
+  }
+
+  // Verlauf wurde mit der falschen Rollenzahl markiert: Ab wann gilt die jetzige?
+  async function fixPastPulleys(ex, before) {
+    const since = await actionSheet(`Seit wann mit ${pulleyTxt(ex)}?`, [
+      { label: edit ? "Erst ab dieser Einheit" : "Erst ab heute", act: session.date },
+      ...before.slice(1).slice(-5).reverse().map((h) => ({
+        label: `Seit ${fmtDate(h.date)} · ${fmtWeight(exerciseTopWeight(h.raw))}`, act: h.date })),
+    ]);
+    if (!since) return;
+    const old = { sets: ex.sets, planned: ex.planned };
+    const undo = store.correctPulleysBefore(ex.exerciseId, since, ex.pulleys === 2 ? 1 : 2);
+    // Der Plan von heute beruhte auf dem falschen Verlauf.
+    const rtEx = store.exercise(ex.exerciseId);
+    if (edit) delete ex.planned;
+    else if (rtEx) {
+      const fresh = store.makeLoggedExercise(rtEx, session.form);
+      ex.planned = fresh.planned;
+      if (!ex.sets.some((s) => s.completed)) ex.sets = fresh.sets;
+    }
+    touch(); refresh();
+    toast("Verlauf berichtigt", () => {
+      undo(); ex.sets = old.sets;
+      if (old.planned) ex.planned = old.planned; else delete ex.planned;
+      touch(); refresh();
+    });
   }
 
   // Tauschen: nur heute, dauerhaft oder ab jetzt im automatischen Wechsel.

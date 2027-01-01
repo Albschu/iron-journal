@@ -857,12 +857,12 @@ export class Store {
   }
 
   /// Rollenzahl (1 | 2) im laufenden Training wählen; merkt sie sich für die
-  /// Übung. Beim allerersten Mal wird nur beschriftet: Die Gewichte bleiben, und
-  /// der bisherige Verlauf ohne Angabe bekommt dieselbe Rollenzahl. Danach ist es
-  /// ein echter Wechsel: Offene Sätze werden auf die gleiche echte Last
+  /// Übung. Beim allerersten Mal bekommt der bisherige Verlauf ohne
+  /// Angabe die Rollenzahl `past`; ist sie gleich, wird nur beschriftet und die
+  /// Gewichte bleiben. Sonst und danach ist es ein echter Wechsel: Offene Sätze werden auf die gleiche echte Last
   /// umgerechnet, abgehakte bleiben wie eingetragen. Liefert eine
   /// Rückgängig-Funktion.
-  setPulleys(logged, pulleys) {
+  setPulleys(logged, pulleys, past = pulleys) {
     const ex = this.exercise(logged.exerciseId);
     const known = ex ? ex.pulleys : logged.pulleys;
     const oldPlanned = logged.planned;
@@ -871,18 +871,19 @@ export class Store {
     const oldWeights = logged.sets.map((s) => [s, s.weight]);
     const stamped = [];
     const step = ex?.increment > 0 ? ex.increment : 2.5;
-    const f = pulleys / pulleysOf(logged);
-    if (known && f !== 1)
+    const f = pulleys / (known ? pulleysOf(logged) : past);
+    if (f !== 1)
       for (const s of logged.sets) if (!s.completed) s.weight = roundToStep(s.weight * f, step);
-    if (known && f !== 1 && logged.planned)
+    if (f !== 1 && logged.planned)
       logged.planned = logged.planned.map((p) => (p.weight ? { ...p, weight: roundToStep(p.weight * f, step) } : p));
     logged.pulleys = pulleys;
     if (ex) {
       if (!known) {
         for (const s of this.sessions) for (const e of s.exercises)
-          if (e.exerciseId === ex.id && !e.pulleys) { e.pulleys = pulleys; stamped.push(e); }
-      } else if (known !== pulleys) {
-        const g = pulleys / known;
+          if (e.exerciseId === ex.id && !e.pulleys) { e.pulleys = past; stamped.push(e); }
+      }
+      if ((known ?? past) !== pulleys) {
+        const g = pulleys / (known ?? past);
         for (const t of ex.targets) t.weight = roundToStep(t.weight * g, step);
         if (ex.nextWeight > 0) ex.nextWeight = roundToStep(ex.nextWeight * g, step);
       }
@@ -899,6 +900,19 @@ export class Store {
         for (const k of ["pulleys", "nextWeight", "targets"]) restore(ex, k, oldEx[k]);
         this._save();
       }
+    };
+  }
+
+  /// Rollenzahl aller Einheiten einer Übung vor einem Datum richtigstellen; die
+  /// eingetragenen Gewichte bleiben. Liefert eine Rückgängig-Funktion.
+  correctPulleysBefore(exerciseId, date, pulleys) {
+    const changed = [];
+    for (const s of this.sessions) if (new Date(s.date) < new Date(date))
+      for (const e of s.exercises) if (e.exerciseId === exerciseId) { changed.push([e, e.pulleys]); e.pulleys = pulleys; }
+    this._save();
+    return () => {
+      for (const [e, old] of changed) { if (old) e.pulleys = old; else delete e.pulleys; }
+      this._save();
     };
   }
 
