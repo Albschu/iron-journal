@@ -1399,19 +1399,12 @@ function openSession(session, opts = {}) {
     // Vergangene Einheit: nur richtigstellen, eingetragene Gewichte bleiben.
     if (edit) { ex.pulleys = +act; refresh(); return; }
     const first = !(store.exercise(ex.exerciseId) ?? ex).pulleys;
-    // Beim ersten Mal nachfragen: Falsch angenommen gäbe es falsche Bestwerte.
-    let past = +act;
-    if (first && before.length) {
-      const top = fmtWeight(exerciseTopWeight(before.at(-1).raw));
-      const p = await actionSheet(`Und bisher? Zuletzt ${top}`, [
-        { label: "Bisher mit 1 Rolle", act: "1" }, { label: "Bisher mit 2 Rollen", act: "2" }]);
-      if (!p) return;
-      past = +p;
-    }
+    // Die Auswahl gilt ab jetzt: Verlauf ohne Angabe zählt als 1 Rolle.
+    const past = first && before.length ? 1 : +act;
     const undo = store.setPulleys(ex, +act, past);
     touch(); refresh();
-    toast(first && past === +act ? `${pulleyTxt(ex)} – gilt auch für den bisherigen Verlauf`
-      : `${pulleyTxt(ex)} – offene Sätze umgerechnet`, () => { undo(); touch(); refresh(); });
+    toast(first && past === +act ? pulleyTxt(ex)
+      : `${pulleyTxt(ex)} – gilt ab jetzt, offene Sätze umgerechnet`, () => { undo(); touch(); refresh(); });
   }
 
   // Verlauf wurde mit der falschen Rollenzahl markiert: Ab wann gilt die jetzige?
