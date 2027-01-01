@@ -62,7 +62,7 @@ web/
 ├── app.js                UI: Tabs, Training, Ziffernblock, Zusammenfassung, Charts
 ├── model.js              Daten + Logik (Progression, Deload, Rotation, Wochenziel …), DOM-frei
 ├── sync.js               Automatisches Backup ins GitHub-Gist
-├── styles.css
+├── styles.css            Aussehen nach Apple HIG: Tippflächen ≥ 44 pt, eine Akzentfarbe, Liniensymbole
 ├── sw.js                 Service Worker (offline; Version bei jeder Änderung hochzählen!)
 ├── manifest.webmanifest
 └── test.mjs              Logik-Tests:  node web/test.mjs
