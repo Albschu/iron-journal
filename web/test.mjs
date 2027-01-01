@@ -1021,5 +1021,35 @@ const DAY = 86400000;
   eq(supersetOf(r.exercises, r.exercises[0]).length, 1, "Partner gelöscht: kein Superset mehr");
 }
 
+// ---- Rollen: falscher Bestwert bei Wechsel auf 2 Rollen ----
+{
+  const setup = () => {
+    const r = routine("R", [exercise("Facepulls", [setTarget(10, 20)], 2.5)]);
+    const s = freshStore([r]);
+    logSession(s, r, 1 * DAY, [[10, 20, true]]);
+    logSession(s, r, 2 * DAY, [[10, 20, true]]);
+    return { s, ses: s.makeSession(r) };
+  };
+  const prs = (s, ses, w) => {
+    Object.assign(ses.exercises[0].sets[0], { weight: w, reps: 10, completed: true });
+    return sessionSummary(s, ses).prs.length;
+  };
+  const a = setup();
+  const undo = a.s.setPulleys(a.ses.exercises[0], 2, 1);
+  eq(a.ses.exercises[0].sets[0].weight, 40, "bisher 1 Rolle: Vorgabe auf 2 Rollen umgerechnet");
+  eq(prs(a.s, a.ses, 30), 0, "30 kg an 2 Rollen schlagen 20 kg an 1 Rolle nicht");
+  eq(prs(a.s, a.ses, 45), 1, "45 kg an 2 Rollen sind ein echter Bestwert");
+  undo();
+  eqs(a.s.sessions[0].exercises[0].pulleys, undefined, "Rückgängig entfernt die Angabe im Verlauf");
+
+  const b = setup();
+  b.s.setPulleys(b.ses.exercises[0], 2);
+  eq(prs(b.s, b.ses, 30), 1, "Verlauf fälschlich mit 2 Rollen markiert");
+  const undoFix = b.s.correctPulleysBefore(b.ses.exercises[0].exerciseId, b.ses.date, 1);
+  eq(prs(b.s, b.ses, 30), 0, "nach dem Berichtigen kein falscher Bestwert");
+  undoFix();
+  eq(prs(b.s, b.ses, 30), 1, "Berichtigung rückgängig");
+}
+
 console.log(`\n${pass} Tests bestanden, ${fail} fehlgeschlagen`);
 process.exit(fail ? 1 : 0);
