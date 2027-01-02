@@ -7,7 +7,7 @@ Minimalistische Web-App (PWA) zum Tracking von Krafttraining – als Ersatz für
 ## Funktionen
 
 - **Training** – Oben steht groß das Workout, das in der Rotation **als Nächstes dran** ist (Push → Rücken → …), darüber das **Wochenziel** mit Serie („2/3 diese Woche · 🔥 6 Wochen in Folge“). Sätze sind mit der letzten Einheit vorbefüllt.
-- **Fokus im Training** – Nur die aktuelle Übung ist groß: Sätze nebeneinander, darunter die Werte und **ein großer Knopf zum Abhaken**. Fertige und kommende Übungen sind eine Zeile hoch; Antippen öffnet sie, falls du die Reihenfolge änderst. Weicht etwas ab, öffnet ein Tipp auf die Werte oder einen Satz den **Ziffernblock** (− und + direkt an Wdh und kg, Haken entfernen, Satz löschen).
+- **Fokus im Training** – Nur die aktuelle Übung ist groß: Sätze nebeneinander, darunter die Werte und **ein großer Knopf zum Abhaken**. Fertige und kommende Übungen sind eine Zeile hoch; Antippen öffnet sie, falls du die Reihenfolge änderst. Weicht etwas ab, öffnet ein Tipp auf die Werte oder einen Satz die **Satz-Eingabe** (− und + direkt an Wdh und kg, Zahl antippen für die Handy-Tastatur, Haken entfernen, Satz löschen).
 - **Pausen-Timer nach Übungsart** – Startet beim Abhaken: Unterkörper-Grundübung 3:00, Oberkörper-Grundübung 2:30, Isolation 1:30 (Schoenfeld et al. 2016, NSCA). Bildschirm bleibt an, Ton/Vibration bei Ablauf.
 - **Flexibler Ablauf** – Über „⋯“ an jeder Übung: **später machen** (ans Ende), **tauschen** (nur heute, dauerhaft oder im automatischen Wechsel) oder **überspringen**. Übersprungene Übungen zählen nicht als Stagnation. „＋ Übung hinzufügen“ am Ende.
 - **Varianten mit automatischem Wechsel** – Jede Übung kann Varianten haben (z. B. Brustpresse ↔ Schrägbankdrücken, mit Vorschlägen für Grundübungen), jede mit eigenem Verlauf, Gewicht und Wdh-Spanne. Bei Grundübungen wechselt die App standardmäßig alle 4 Einheiten zur nächsten; im Workout-Editor einstellbar (jede Einheit bis alle 8, oder aus). Überspringen zählt nicht mit.
@@ -59,7 +59,7 @@ Warum so: Der Sprung ist immer der kleinstmögliche und kommt erst, wenn du an d
 ```
 web/
 ├── index.html            App-Shell + Tab-Leiste
-├── app.js                UI: Tabs, Training, Ziffernblock, Zusammenfassung, Charts
+├── app.js                UI: Tabs, Training, Satz-Eingabe, Zusammenfassung, Charts
 ├── model.js              Daten + Logik (Progression, Deload, Rotation, Wochenziel …), DOM-frei
 ├── sync.js               Automatisches Backup ins GitHub-Gist
 ├── styles.css            Aussehen nach Apple HIG: Tippflächen ≥ 44 pt, eine Akzentfarbe, Liniensymbole

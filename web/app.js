@@ -1007,7 +1007,22 @@ function openSheet(html, { onClose } = {}) {
   wrap.className = "sheet-wrap";
   wrap.innerHTML = `<div class="sheet-back"></div><div class="sheet"><div class="sheet-grab"></div>${html}</div>`;
   document.body.appendChild(wrap);
-  const close = () => { wrap.remove(); onClose && onClose(); };
+  // iOS legt die Tastatur über die Seite: Sheet so weit anheben, dass es darüber steht.
+  const vv = window.visualViewport;
+  const fit = () => {
+    const el = wrap.querySelector(".sheet"), hidden = innerHeight - vv.height - vv.offsetTop;
+    const kb = innerHeight - vv.height > 120;
+    el.classList.toggle("kb", kb);
+    el.style.bottom = kb ? `${Math.max(0, hidden)}px` : "";
+    el.style.maxHeight = kb ? `${vv.height - 12}px` : "";
+  };
+  vv?.addEventListener("resize", fit);
+  vv?.addEventListener("scroll", fit);
+  const close = () => {
+    vv?.removeEventListener("resize", fit);
+    vv?.removeEventListener("scroll", fit);
+    wrap.remove(); onClose && onClose();
+  };
   wrap.querySelector(".sheet-back").onclick = close;
   // Am Griff oder Titel nach unten ziehen schließt das Sheet.
   const sheet = wrap.querySelector(".sheet");
@@ -1290,7 +1305,7 @@ function openSession(session, opts = {}) {
     }
   });
 
-  // Satz-Werte über den großen Ziffernblock ändern (statt Tastatur).
+  // Satz-Werte über die Satz-Eingabe ändern.
   function editSet(ei, si) {
     const ex = session.exercises[ei];
     const set = ex.sets[si];
@@ -1651,26 +1666,23 @@ function finalizeSession(session) {
   }
 }
 
-// ---------- Großer Ziffernblock für Wdh × kg ----------
+// ---------- Satz-Eingabe für Wdh × kg ----------
+// − und + für kleine Änderungen; Zahl antippen öffnet die Handy-Tastatur.
 // „Abhaken = fertig“: Werte sind vorbefüllt; nur bei Abweichung antippen.
 // Erste Eingabe ersetzt den Wert (wie Markieren + Überschreiben).
 // drop: true/false = Dropsatz-Schalter zeigen, null = für diesen Satz nicht möglich.
 function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDelete = null, onUncheck = null }) {
   const val = { reps: String(reps), weight: String(weight).replace(".", ",") };
-  let field = "weight";
-  let fresh = true;
   const sh = openSheet(`
     <div class="sheet-title">${esc(title)}<span class="np-sub">${esc(sub)}</span></div>
     <div class="np-fields">${[["reps", "Wdh", 1], ["weight", "kg", step]].map(([f, label, d]) => `
       <div class="np-field" data-box="${f}">
         <button class="np-pm" data-step="-1" data-sf="${f}" aria-label="${nf.format(d)} ${label} weniger">−</button>
-        <button class="np-val" data-f="${f}" aria-label="${label} eintippen"><span class="np-v" data-v="${f}"></span><span class="np-l">${label}</span></button>
+        <label class="np-val"><input class="np-v" type="text" inputmode="${f === "reps" ? "numeric" : "decimal"}" autocomplete="off" enterkeyhint="done" data-v="${f}" value="${esc(val[f])}" aria-label="${label}"><span class="np-l">${label}</span></label>
         <button class="np-pm" data-step="1" data-sf="${f}" aria-label="${nf.format(d)} ${label} mehr">+</button>
       </div>`).join("")}
     </div>
     ${drop === null ? "" : `<div style="margin:0 0 10px"><button class="chip ${drop ? "on" : ""}" data-drop aria-pressed="${drop}">↘ Dropsatz (ohne Pause, weniger Gewicht)</button></div>`}
-    <div class="np-keys">${["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "⌫"]
-      .map((k) => `<button class="np-key" data-k="${k}">${k}</button>`).join("")}</div>
     <div class="np-actions">
       <button class="btn btn-ghost" data-ok="0">Übernehmen</button>
       <button class="btn btn-tint" data-ok="1">✓ Abhaken</button>
@@ -1678,37 +1690,33 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDel
     <div class="np-more">${onUncheck ? `<button class="btn-text" data-uncheck>Haken entfernen</button>` : ""}
       ${onDelete ? `<button class="btn-text btn-danger" data-del>Satz löschen</button>` : ""}</div>`);
   const el = sh.el;
-  const paint = () => {
-    el.querySelector('[data-v="reps"]').textContent = val.reps || "0";
-    el.querySelector('[data-v="weight"]').textContent = val.weight || "0";
-    el.querySelectorAll(".np-field").forEach((b) => b.classList.toggle("on", b.dataset.box === field));
-    el.querySelector('[data-k=","]').style.visibility = field === "reps" ? "hidden" : "visible";
-  };
-  paint();
+  const input = (f) => el.querySelector(`[data-v="${f}"]`);
+  ["reps", "weight"].forEach((f) => {
+    const inp = input(f);
+    // Beim Antippen alles markieren: Die erste Ziffer ersetzt den alten Wert.
+    inp.addEventListener("focus", () => setTimeout(() => inp.setSelectionRange(0, inp.value.length)));
+    inp.addEventListener("input", () => {
+      let v = inp.value.replace(/\./g, ",").replace(f === "reps" ? /\D/g : /[^\d,]/g, "");
+      const i = v.indexOf(",");
+      if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/,/g, "");
+      v = v.slice(0, 6);
+      if (v !== inp.value) inp.value = v;
+      if (/\d/.test(v)) val[f] = v;         // leer gelassen: alter Wert bleibt
+    });
+    inp.addEventListener("blur", () => { inp.value = val[f]; });
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") inp.blur(); });
+  });
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-uncheck]")) { sh.close(); onUncheck(); return; }
     if (e.target.closest("[data-del]")) { sh.close(); onDelete(); return; }
     const dr = e.target.closest("[data-drop]");
     if (dr) { drop = !drop; dr.classList.toggle("on", drop); dr.setAttribute("aria-pressed", drop); return; }
-    const f = e.target.closest("[data-f]");
-    if (f) { field = f.dataset.f; fresh = true; paint(); return; }
     const st = e.target.closest("[data-step]");
     if (st) {
-      field = st.dataset.sf;
-      const d = +st.dataset.step * (field === "reps" ? 1 : step);
-      const n = Math.max(0, Math.round((num(val[field]) + d) * 100) / 100);
-      val[field] = field === "reps" ? String(Math.round(n)) : String(n).replace(".", ",");
-      fresh = true; paint(); return;      // danach getippte Ziffern ersetzen den Wert
-    }
-    const k = e.target.closest("[data-k]");
-    if (k) {
-      const key = k.dataset.k;
-      let v = fresh ? "" : val[field];
-      fresh = false;
-      if (key === "⌫") v = v.slice(0, -1);
-      else if (key === ",") { if (!v.includes(",")) v = (v || "0") + ","; }
-      else if (v.length < 6) v = v === "0" ? key : v + key;
-      val[field] = v; paint(); return;
+      const f = st.dataset.sf, d = +st.dataset.step * (f === "reps" ? 1 : step);
+      const n = Math.max(0, Math.round((num(val[f]) + d) * 100) / 100);
+      val[f] = f === "reps" ? String(Math.round(n)) : String(n).replace(".", ",");
+      input(f).value = val[f]; return;
     }
     const ok = e.target.closest("[data-ok]");
     if (ok) {
