@@ -492,6 +492,8 @@ a.row { color: inherit; text-decoration: none; }
   background: var(--bg2); border-radius: 22px 22px 0 0; border-top: 1px solid var(--line);
   padding: 14px 14px calc(14px + var(--safe-bot)); animation: slideup 0.38s var(--ease);
   max-height: 88vh; display: flex; flex-direction: column; }
+.sheet.kb { padding-bottom: 12px; }
+.sheet.kb .np-more { display: none; }
 .sheet-title { text-align: center; font-weight: 700; font-size: 15px; padding: 4px 0 12px; }
 .sheet-title .np-sub { display: block; font-size: 12px; color: var(--faint); font-weight: 600; margin-top: 2px; }
 .sheet-list { background: var(--card); border-radius: 14px; overflow: hidden; }
@@ -513,20 +515,19 @@ a.row { color: inherit; text-decoration: none; }
 .sheet-new .btn { padding: 0 16px; font-size: 20px; }
 
 /* Ziffernblock */
-.np-fields { display: flex; align-items: center; gap: 10px; }
-.np-field { flex: 1; background: var(--card); border: 2px solid var(--line); border-radius: 14px;
-  padding: 10px 14px; cursor: pointer; display: flex; align-items: baseline; justify-content: space-between; }
-.np-field.on { border-color: var(--accent); background: rgba(244, 245, 238, 0.12); }
-.np-l { font-size: 12px; color: var(--muted); font-weight: 700; }
-.np-v { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
-.np-x { color: var(--muted); font-size: 20px; }
-.np-steps { display: flex; gap: 10px; margin: 10px 0; }
-.np-step { flex: 1; background: var(--card2); border: none; border-radius: 12px; padding: 12px 0;
-  font-size: 17px; font-weight: 600; color: var(--accent); cursor: pointer; }
-.np-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.np-key { background: var(--card); border: none; border-radius: 12px; padding: 15px 0; font-size: 24px;
-  font-weight: 650; cursor: pointer; }
-.np-key:active, .np-step:active { background: var(--card2); transform: scale(0.97); }
+.np-fields { display: grid; grid-template-columns: 1fr 1.18fr; gap: 8px; margin-bottom: 12px; }
+.np-field { display: flex; align-items: stretch; min-width: 0; height: 84px; background: var(--card);
+  border: 2px solid var(--line); border-radius: 16px; overflow: hidden; }
+.np-field:focus-within { border-color: var(--accent); background: rgba(244, 245, 238, 0.1); }
+.np-pm { flex: none; width: 46px; padding: 0; background: none; border: none; color: var(--accent);
+  font-size: 30px; font-weight: 500; line-height: 1; cursor: pointer; }
+.np-pm:active { background: var(--card2); }
+.np-val { flex: 1; min-width: 0; padding: 0; background: none; border: none; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.np-field input.np-v { width: 100%; min-width: 0; min-height: 0; padding: 0; border: none; border-radius: 0; background: none; color: var(--text); text-align: center; outline: none;
+  font-family: inherit; font-size: 32px; line-height: 1.1; font-weight: 700; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.np-l { font-size: 13px; color: var(--muted); }
+@media (max-width: 370px) { .np-pm { width: 38px; } .np-field input.np-v { font-size: 25px; } }
 .np-actions { display: flex; gap: 8px; margin-top: 12px; }
 .np-actions .btn { flex: 1; padding: 15px 8px; }
 
