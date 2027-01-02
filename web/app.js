@@ -1661,14 +1661,12 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDel
   let fresh = true;
   const sh = openSheet(`
     <div class="sheet-title">${esc(title)}<span class="np-sub">${esc(sub)}</span></div>
-    <div class="np-fields">
-      <button class="np-field" data-f="reps"><span class="np-l">Wdh</span><span class="np-v" data-v="reps"></span></button>
-      <span class="np-x">×</span>
-      <button class="np-field" data-f="weight"><span class="np-l">kg</span><span class="np-v" data-v="weight"></span></button>
-    </div>
-    <div class="np-steps">
-      <button class="np-step" data-step="-1">−<span data-sl></span></button>
-      <button class="np-step" data-step="1">+<span data-sl></span></button>
+    <div class="np-fields">${[["reps", "Wdh", 1], ["weight", "kg", step]].map(([f, label, d]) => `
+      <div class="np-field" data-box="${f}">
+        <button class="np-pm" data-step="-1" data-sf="${f}" aria-label="${nf.format(d)} ${label} weniger">−</button>
+        <button class="np-val" data-f="${f}" aria-label="${label} eintippen"><span class="np-v" data-v="${f}"></span><span class="np-l">${label}</span></button>
+        <button class="np-pm" data-step="1" data-sf="${f}" aria-label="${nf.format(d)} ${label} mehr">+</button>
+      </div>`).join("")}
     </div>
     ${drop === null ? "" : `<div style="margin:0 0 10px"><button class="chip ${drop ? "on" : ""}" data-drop aria-pressed="${drop}">↘ Dropsatz (ohne Pause, weniger Gewicht)</button></div>`}
     <div class="np-keys">${["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "⌫"]
@@ -1683,9 +1681,7 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDel
   const paint = () => {
     el.querySelector('[data-v="reps"]').textContent = val.reps || "0";
     el.querySelector('[data-v="weight"]').textContent = val.weight || "0";
-    el.querySelectorAll(".np-field").forEach((b) => b.classList.toggle("on", b.dataset.f === field));
-    const stepTxt = field === "reps" ? "1" : nf.format(step);
-    el.querySelectorAll("[data-sl]").forEach((s) => { s.textContent = ` ${stepTxt}${field === "reps" ? "" : " kg"}`; });
+    el.querySelectorAll(".np-field").forEach((b) => b.classList.toggle("on", b.dataset.box === field));
     el.querySelector('[data-k=","]').style.visibility = field === "reps" ? "hidden" : "visible";
   };
   paint();
@@ -1698,10 +1694,11 @@ function openNumpad({ title, sub, reps, weight, step, drop = null, onSave, onDel
     if (f) { field = f.dataset.f; fresh = true; paint(); return; }
     const st = e.target.closest("[data-step]");
     if (st) {
+      field = st.dataset.sf;
       const d = +st.dataset.step * (field === "reps" ? 1 : step);
       const n = Math.max(0, Math.round((num(val[field]) + d) * 100) / 100);
       val[field] = field === "reps" ? String(Math.round(n)) : String(n).replace(".", ",");
-      fresh = false; paint(); return;
+      fresh = true; paint(); return;      // danach getippte Ziffern ersetzen den Wert
     }
     const k = e.target.closest("[data-k]");
     if (k) {
